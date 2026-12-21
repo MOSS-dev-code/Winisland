@@ -1,0 +1,66 @@
+[package]
+name = "WinIsland"
+version.workspace = true
+edition = "2024"
+
+[workspace]
+members = [
+    "crates/winisland-utils",
+    "crates/winisland-utils/derive",
+    "crates/winisland-core",
+    "crates/winisland-plugin-api",
+    "crates/winisland-builtin-plugins",
+    "crates/winisland-plugin-package",
+    "crates/winisland-plugin-host",
+    "crates/winisland-render",
+    "crates/winisland-platform",
+    "crates/winisland-platform-windows",
+    "crates/winisland-lingosoul",
+    "crates/winisland-updater",
+]
+
+[workspace.package]
+version = "1.0.0"
+
+[features]
+default = ["lingosoul"]
+lingosoul = ["dep:winisland-lingosoul"]
+
+[dependencies]
+cpal = "0.18.2"
+realfft = "3.3"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+serde = { version = "1.0", features = ["derive"] }
+dirs = "6.0"
+image = "0.25"
+reqwest = { version = "0.13.4", features = ["blocking", "json"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+serde_json = "1.0.149"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = "0.7"
+rfd = "0.17.2"
+log = { version = "0.4", features = ["std"] }
+parking_lot = "0.12"
+winisland-plugin-api = { path = "crates/winisland-plugin-api" }
+winisland-builtin-plugins = { path = "crates/winisland-builtin-plugins" }
+winisland-plugin-package = { path = "crates/winisland-plugin-package" }
+winisland-plugin-host = { path = "crates/winisland-plugin-host" }
+winisland-core = { path = "crates/winisland-core" }
+winisland-render = { path = "crates/winisland-render" }
+winisland-platform = { path = "crates/winisland-platform" }
+winisland-platform-windows = { path = "crates/winisland-platform-windows" }
+winisland-lingosoul = { path = "crates/winisland-lingosoul", optional = true }
+winisland-utils = { path = "crates/winisland-utils" }
+pulldown-cmark = { version = "0.13.4", default-features = false }
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+# Document extraction runs in a separate process, and a third-party parser can panic on
+# malformed input; unwinding lets that process convert the panic into an attachment error.
+panic = "unwind"
+strip = true

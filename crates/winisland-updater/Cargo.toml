@@ -1,0 +1,31 @@
+[package]
+name = "winisland-updater"
+version.workspace = true
+edition = "2024"
+license = "GPL-3.0-only"
+authors = ["WinIslandProject"]
+description = "Standalone signed self-updater for WinIsland"
+publish = false
+
+[[bin]]
+name = "WinIslandUpdater"
+path = "src/main.rs"
+
+[dependencies]
+ed25519-dalek = "2.2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11.0"
+# Use the OS certificate store so managed Windows networks and enterprise
+# proxies whose roots are already trusted by Windows can reach the release host.
+# Manifest signatures, not the TLS provider, authenticate the update contents.
+ureq = { version = "2.12.1", default-features = false, features = ["native-tls"] }
+url = "2.5.8"
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

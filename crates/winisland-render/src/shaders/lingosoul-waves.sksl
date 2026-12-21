@@ -1,0 +1,111 @@
+// Modified by MOSS-dev-code, 2026-12;
+// LingoSoul spindle waves ported from https://github.com/neeldedkawala/ios-siri-animation
+// Copyright (c) 2026 Neel Dedkawala. MIT license: ../../licenses/ios-siri-animation-LICENSE.
+const float kLingoSoulUnitWidth = 53.0;
+const float kLingoSoulWaveRefract = 6.3;
+const float kLingoSoulWaveDispersion = 15.0;
+const float kLingoSoulWaveEdgeBand = 4.5;
+const float kLingoSoulWavePower = 1.55;
+const float kLingoSoulLineThickness = 0.050;
+const float kLingoSoulSpindleWidth = 2.3;
+const float kLingoSoulPinTaper = 2.8;
+const float kLingoSoulYScale = 0.085;
+const float kLingoSoulXScale = 1.45;
+const float kLingoSoulGlowFalloff = 1.5;
+const float kLingoSoulGlowIntensity = 1.05;
+const float kLingoSoulHighlightScale = 0.5;
+const float kLingoSoulEdgeFade = 0.42;
+const float kLingoSoulHotCoreThreshold = 7.2;
+const float kLingoSoulHotCoreIntensity = 2.65;
+const float kLingoSoulPhaseDistance = -4.1;
+const float kLingoSoulIntroStartAmp = 0.2;
+
+float3 lingosoulWaves(float2 local, float2 normal, float inward, float unit) {
+    float fade = lingosoul.x;
+    if (fade <= 0.001) {
+        return float3(0.0);
+    }
+    float progress = lingosoul.w;
+    float time = lingosoulWave.y;
+    float intro = lingosoulWave.x;
+    float level = clamp(lingosoulTone.x, 0.0, 1.0);
+    float brightness = clamp(lingosoulTone.y, 0.0, 1.0);
+    float pitch = clamp(lingosoulTone.z, 0.0, 1.0);
+    float voice = smoothstep(0.02, 0.72, level);
+    float edgeZone = clamp(1.0 - inward / max(kLingoSoulWaveEdgeBand * unit, 1.0), 0.0, 1.0);
+    float edgeMask = pow(edgeZone, kLingoSoulWavePower);
+    // Voice drives the ribbon like Apple's listening orb: loudness changes
+    // height and glow, pitch narrows the spacing a little, and the motion stays
+    // mostly independent of the voice. Height sits between the two earlier
+    // calibrations: clearly readable, but not a violent strobe.
+    float rippleScale = kLingoSoulXScale * mix(0.90, 1.20, pitch);
+    float tempo = time + pitch * 0.6;
+    float glow = mix(0.78, 1.04, voice);
+    float3 accum = float3(0.0);
+    float density = 0.0;
+    float crossings = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float fi = float(i);
+        float ampWeight = i == 0 ? 1.30 : i == 1 ? 0.70 : i == 2 ? 1.22 : 0.72;
+        float thickWeight = i == 0 ? 1.35 : i == 1 ? 0.72 : i == 2 ? 1.30 : 0.75;
+        float phaseWeight = i == 0 ? 0.0 : i == 1 ? 0.38 : i == 2 ? 0.75 : 1.15;
+        float start = fi / 3.0 * 0.42;
+        float raw = clamp((intro - start) / 0.58, 0.0, 1.0);
+        float waveProgress = raw * raw * (3.0 - 2.0 * raw);
+        float dispersionOffset = (fi - 1.5) * (kLingoSoulWaveDispersion * 0.25);
+        float displacement = edgeZone * kLingoSoulWaveRefract * 4.0 + dispersionOffset * edgeMask;
+        float2 shifted = local - normal * (displacement * edgeMask * progress * unit);
+        float2 wp = float2(shifted.x, shifted.y + 0.5 * progress * unit) / (kLingoSoulUnitWidth * unit);
+        float nx = wp.x / kLingoSoulSpindleWidth + 0.5;
+        if (nx > 0.0 && nx < 1.0) {
+            float envelope = pow(sin(nx * 3.14159265), kLingoSoulPinTaper);
+            float fadeMask = smoothstep(0.0, kLingoSoulEdgeFade, nx) * smoothstep(1.0, 1.0 - kLingoSoulEdgeFade, nx);
+            float harmonic = 1.0 + (0.03 + 0.06 * voice) * sin(time * 0.6 + fi * 0.9 + brightness * 0.6);
+            float goal = ampWeight * harmonic * mix(0.50, 0.90, voice);
+            float amp = mix(kLingoSoulIntroStartAmp, goal, waveProgress) * kLingoSoulYScale * envelope;
+            float phase = kLingoSoulPhaseDistance * phaseWeight * waveProgress + pitch * fi * 0.4;
+            float waveY = sin(wp.x * rippleScale + tempo + phase) * amp;
+            float dist = abs(wp.y + waveY);
+            float thick = kLingoSoulLineThickness * envelope * mix(1.0, thickWeight, waveProgress);
+            float w = pow(clamp(thick / (dist + thick * 0.32), 0.0, 1.0), kLingoSoulGlowFalloff);
+            float lineOffset = wp.y + waveY + (fi - 1.5) * thick * 0.75 * envelope - 0.14 * shape0.w / (kLingoSoulUnitWidth * unit);
+            float soft = thick * 1.45;
+            float colorPhase = wp.x * mix(0.9, 1.25, pitch) - time * 0.2 + brightness * 0.6 + fi * 1.9;
+            float patch = 0.3 + 0.7 * smoothstep(-0.2, 0.9, sin(colorPhase));
+            float prism = smoothstep(0.55, 0.95, sin(colorPhase));
+            float split = soft * ((0.55 + 0.25 * brightness) * patch + (0.65 + 0.25 * brightness) * prism);
+            float redOffset = (lineOffset + split * (0.15 + 0.45 * prism)) / soft;
+            float greenOffset = (lineOffset - split * 0.35) / soft;
+            float blueOffset = (lineOffset - split * 1.2) / soft;
+            float coreOffset = lineOffset / max(thick * 0.35, 1e-4);
+            float red = exp(-redOffset * redOffset);
+            float green = exp(-greenOffset * greenOffset);
+            float blue = exp(-blueOffset * blueOffset);
+            float core = exp(-coreOffset * coreOffset);
+            float halo = exp(-abs(lineOffset) / max(thick * 2.6, 1e-4));
+            float whiteLine = exp(-lineOffset * lineOffset / max(thick * thick * 3.0625, 1e-8));
+            float rim = smoothstep(1.35, 2.10, abs(lineOffset) / max(thick, 1e-4));
+            float3 dispersion = (float3(red, green, blue) - float3((red + green + blue) / 3.0)) * rim;
+            float rimPhase = wp.x * 1.8 - time * 0.35 + brightness * 0.9 + fi * 1.9;
+            float3 rainbow = float3(cos(rimPhase), cos(rimPhase + 2.0943951), cos(rimPhase + 4.1887902));
+            float rimGlow = exp(-lineOffset * lineOffset / max(thick * thick * 5.5, 1e-8)) * rim;
+            float3 iridescence = (rainbow - float3((rainbow.r + rainbow.g + rainbow.b) / 3.0)) * rimGlow;
+            // Only the neutral highlight is dimmed; the prism rim keeps its colour.
+            float3 color = float3(
+                    (whiteLine * 0.47 + core * 0.05 + halo * 0.08) * kLingoSoulHighlightScale)
+                + dispersion * 0.52 + iridescence * 0.18;
+            // Keep the interior neutral white. Dispersion and a slowly rotating
+            // prism palette are confined to the outer rim, so colour reads as an
+            // iridescent border instead of tinting the body blue or orange.
+            accum += color * fadeMask * glow;
+            density += w * fadeMask;
+            crossings += smoothstep(thick * 2.2, 0.0, dist);
+        }
+    }
+    if (density > kLingoSoulHotCoreThreshold && crossings >= 2.6) {
+        float white = smoothstep(kLingoSoulHotCoreThreshold, kLingoSoulHotCoreThreshold + 3.0, density);
+        float hot = kLingoSoulHotCoreIntensity * mix(0.78, 1.02, voice) * kLingoSoulHighlightScale;
+        accum = mix(accum, float3(hot), white * 0.85);
+    }
+    return accum * kLingoSoulGlowIntensity * fade;
+}

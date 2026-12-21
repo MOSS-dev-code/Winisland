@@ -1,0 +1,707 @@
+WinIsland - DeepSeek Harness CUA third-party notices
+===================================================
+
+Scope
+-----
+This notice covers every file in:
+
+  resources\cua\win-x64\             DeepSeek Harness Windows CUA helper
+  resources\cua-animator\win32-x64\  DeepSeek Harness CUA animator
+
+The files are reused unmodified from DeepSeek Harness (DSH) 0.3.0-rc.3.
+All 58 files in the two directories - 55 binaries and 3 runtime files -
+are byte-identical (SHA-256) to the corresponding files in the installed
+DSH 0.3.0-rc.3 packages @deepseek-ai/dsh-cua-windows and
+@deepseek-ai/dsh-cua-animations. The helper directory has 37 binaries
+(24 top-level DLL/EXE files plus 13 localized System.CommandLine
+resource assemblies in subdirectories) and 1 runtime file
+(dsh-cua-windows.exe.config), 38 files total; the animator has 18
+binaries and 2 runtime files, 20 files total.
+
+The DSH helper and animator themselves are distributed under the MIT
+license. The non-binary runtime files shipped with them (the exe.config
+files and dsh-cua-animator.json) are part of the same DSH packages and
+are covered by those MIT licenses. The third-party DLLs shipped beside
+them are covered by the license texts and notices listed below. The
+complete file-to-component index is at the end of this notice.
+
+Audit method
+------------
+- Binary identity: SHA-256 of every file in the two directories was
+  compared with the installed DSH package files. All 58 match.
+- Assembly identity: AssemblyName, FileVersionInfo and
+  AssemblyInformationalVersion were read from every DLL/EXE.
+- Package identity: The animator's DSH package ships
+  native/windows/animator/packages.lock.json, which resolves the exact
+  NuGet versions of Vortice, SharpGen, the System.* packages and the
+  Microsoft.Bcl.* packages that are shipped. The installed helper
+  package carries no packages.lock.json; its package versions were
+  confirmed from assembly metadata and, where possible, by SHA-256
+  equality with the NuGet package DLL.
+- Licenses: NuGet nuspec license metadata, license files and the
+  repository LICENSE files at the packaged commits were checked.
+  Copyright lines below are copied from those license files; different
+  copyright strings in package or assembly metadata are noted.
+- None of the 25 third-party packages declares Apache-2.0, Ms-PL or a
+  proprietary license. Some of the .NET packages ship Microsoft's
+  THIRD-PARTY-NOTICES.TXT, which lists other licenses for components of
+  the .NET runtime; those notices are included as supplied and do not
+  change the MIT license of the packages themselves.
+
+DSH components (MIT)
+====================
+
+@deepseek-ai/dsh-cua-windows 0.3.0-rc.3
+  Shipped binaries: resources\cua\win-x64\dsh-cua-windows.exe
+                    resources\cua\win-x64\CuaProtocol.dll
+  Shipped runtime files: resources\cua\win-x64\dsh-cua-windows.exe.config
+  License: MIT
+  Copyright: Copyright (c) 2026 DeepSeek
+  Source: https://github.com/deepseek-ai/deepseek-harness
+          (package directory packages/computer-use/cua-windows)
+  License text: dsh-cua-windows-MIT.txt
+  Evidence: dsh-cua-windows.exe and CuaProtocol.dll have assembly
+    informational version 1.0.0+4dc8703c334f03becd46d65654a70ca4303424be.
+    CuaProtocol.dll is built from the same DSH source tree: its types
+    are in namespace DeepSeek.Cua.Protocol, and the PDB shipped by DSH
+    names packages/computer-use/cua-windows/native/CuaProtocol. It is
+    DSH code, not a separate third-party package.
+  The LICENSE file shipped in the DSH package is byte-identical to
+  dsh-cua-windows-MIT.txt.
+
+@deepseek-ai/dsh-cua-animations 0.3.0-rc.3
+  Shipped binary: resources\cua-animator\win32-x64\dsh-cua-animator.exe
+  Shipped runtime files: resources\cua-animator\win32-x64\dsh-cua-animator.exe.config
+                         resources\cua-animator\win32-x64\dsh-cua-animator.json
+  License: MIT
+  Copyright: Copyright (c) 2026 DeepSeek
+  Source: https://github.com/deepseek-ai/deepseek-harness
+          (package directory packages/computer-use/cua-animations)
+  License text: dsh-cua-animations-MIT.txt
+  Evidence: dsh-cua-animator.exe has assembly informational version
+    1.0.0+4dc8703c334f03becd46d65654a70ca4303424be and types in
+    namespace DeepSeek.Cua.Animations. The LICENSE file shipped in the
+    DSH package is byte-identical to dsh-cua-animations-MIT.txt.
+
+Third-party components (25 NuGet packages)
+==========================================
+
+MIT - Copyright (c) .NET Foundation and Contributors
+----------------------------------------------------
+
+Humanizer.Core 3.0.10
+  Shipped: resources\cua\win-x64\Humanizer.dll
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors
+    (assembly metadata: Copyright © 2012 - 2026 .NET Foundation and
+    Contributors)
+  Source: https://www.nuget.org/packages/Humanizer.Core/3.0.10
+          https://github.com/Humanizr/Humanizer
+          (commit 90f0cb1d7427635f38b46350bb1dc5fca2164f2d)
+  License text: humanizer-MIT.txt. This is the complete Humanizer
+    license file; it also contains the Inflector and ByteSize notices
+    that Humanizer's license file includes.
+  Evidence: SHA-256 identical to Humanizer.Core 3.0.10
+    lib/net48/Humanizer.dll.
+
+Json.More.Net 3.0.1
+  Shipped: resources\cua\win-x64\Json.More.dll
+  License: MIT; the NuGet binary release is additionally accompanied by
+    the Open Source Maintenance Fee EULA (OSMFEULA.txt). See the note
+    below this group.
+  Copyright: Copyright (c) .NET Foundation and Contributors (repository
+    LICENSE at the packaged commit). The nuspec lists Greg Dennis as
+    author and has no copyright field.
+  Source: https://www.nuget.org/packages/Json.More.Net/3.0.1
+          https://github.com/json-everything/json-everything
+          (commit 8b8ab34027de5ad9f4ed50808b8e4889ca69cf4d)
+  License texts: json-everything-MIT.txt; json-everything-OSMFEULA.txt
+  Evidence: file version 3.0.1 and informational version
+    3.0.1+8b8ab34027de5ad9f4ed50808b8e4889ca69cf4d match NuGet
+    Json.More.Net 3.0.1. The DLL is not byte-identical to the package
+    assets, so identification rests on this metadata.
+
+JsonPointer.Net 7.0.2
+  Shipped: resources\cua\win-x64\JsonPointer.Net.dll
+  License: MIT; the NuGet binary release is additionally accompanied by
+    the Open Source Maintenance Fee EULA (OSMFEULA.txt). See the note
+    below this group.
+  Copyright: Copyright (c) .NET Foundation and Contributors (repository
+    LICENSE at the packaged commit). The nuspec lists Greg Dennis as
+    author and has no copyright field.
+  Source: https://www.nuget.org/packages/JsonPointer.Net/7.0.2
+          https://github.com/json-everything/json-everything
+          (commit 399f198431f65cf6896fe6038f833ef6d0b27a39)
+  License texts: json-everything-MIT.txt; json-everything-OSMFEULA.txt
+  Evidence: file version 7.0.2 and informational version
+    7.0.2+399f198431f65cf6896fe6038f833ef6d0b27a39 match NuGet
+    JsonPointer.Net 7.0.2. The DLL is not byte-identical to the package
+    assets, so identification rests on this metadata.
+
+JsonSchema.Net 9.4.0
+  Shipped: resources\cua\win-x64\JsonSchema.Net.dll
+  License: MIT; the NuGet binary release is additionally accompanied by
+    the Open Source Maintenance Fee EULA (OSMFEULA.txt). See the note
+    below this group.
+  Copyright: Copyright (c) .NET Foundation and Contributors (repository
+    LICENSE at the packaged commit). The nuspec lists Greg Dennis as
+    author and has no copyright field.
+  Source: https://www.nuget.org/packages/JsonSchema.Net/9.4.0
+          https://github.com/json-everything/json-everything
+          (commit 399f198431f65cf6896fe6038f833ef6d0b27a39)
+  License texts: json-everything-MIT.txt; json-everything-OSMFEULA.txt
+  Evidence: file version 9.4.0 and informational version
+    9.4.0+399f198431f65cf6896fe6038f833ef6d0b27a39 match NuGet
+    JsonSchema.Net 9.4.0. The DLL is not byte-identical to the package
+    assets, so identification rests on this metadata.
+
+Note on the json-everything packages: the three packages above set their
+NuGet license field to OSMFEULA.txt. That text states that the project
+is licensed under the MIT license, that the MIT license governs any
+conflict, and that redistribution of the binary release is permitted
+when the MIT notice is included. It also states that a maintenance fee
+applies only to users using the binary release in revenue-generating
+activities with annual gross revenue of at least US$10,000; users below
+that threshold, users with separate support/maintenance fees, and users
+of self-compiled binaries are exempt. The MIT license text and the
+OSMFEULA are both included in this directory.
+
+Microsoft .NET packages (MIT, Copyright (c) .NET Foundation and Contributors)
+-----------------------------------------------------------------------------
+All packages in this group are MIT-licensed: most publish an MIT
+license expression, while System.ComponentModel.Annotations 4.5.0
+publishes a licenseUrl to its LICENSE.TXT. The .NET license text
+(LICENSE.TXT in the packages that include it, and the repository
+LICENSE at the packaged commits) states "Copyright (c) .NET Foundation
+and Contributors" and "All rights reserved." The NuGet nuspec and the
+assembly copyright fields of all packages in this group instead say
+"© Microsoft Corporation. All rights reserved." Both strings are
+recorded here; the included dotnet-libraries-MIT.txt is the .NET
+license text at the packaged commits of dotnet/dotnet and
+dotnet/maintenance-packages.
+
+Microsoft.Bcl.AsyncInterfaces 11.0.0
+  Shipped: resources\cua\win-x64\Microsoft.Bcl.AsyncInterfaces.dll
+           resources\cua-animator\win32-x64\Microsoft.Bcl.AsyncInterfaces.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/Microsoft.Bcl.AsyncInterfaces/11.0.0
+          https://github.com/dotnet/dotnet
+          (commit 297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f)
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-11.0-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 11.0.0 lib/net462 asset; the
+    animator lockfile also resolves 11.0.0.
+
+Microsoft.Bcl.HashCode 1.1.1
+  Shipped: resources\cua-animator\win32-x64\Microsoft.Bcl.HashCode.dll
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/Microsoft.Bcl.HashCode/1.1.1
+          NuGet project URL: https://github.com/dotnet/corefx
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-bcl-hashcode-1.1.1-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 1.1.1 lib/net461 asset; the
+    animator lockfile also resolves 1.1.1.
+
+System.Buffers 4.6.1
+  Shipped: resources\cua\win-x64\System.Buffers.dll
+           resources\cua-animator\win32-x64\System.Buffers.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Buffers/4.6.1
+          https://github.com/dotnet/maintenance-packages
+          (commit 6b84308c9ad012f53240d72c1d716d7e42546483)
+  License text: dotnet-libraries-MIT.txt
+  Evidence: SHA-256 identical to the 4.6.1 lib/net462 asset; the
+    animator lockfile also resolves 4.6.1.
+
+System.Collections.Immutable 10.0.5
+  Shipped: resources\cua\win-x64\System.Collections.Immutable.dll
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Collections.Immutable/10.0.5
+          https://github.com/dotnet/dotnet
+          (commit a612c2a1056fe3265387ae3ff7c94eba1505caf9)
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-10.0-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 10.0.5 lib/net462 asset.
+
+System.CommandLine 2.0.14
+  Shipped: resources\cua\win-x64\System.CommandLine.dll
+  Shipped localized resources: 13 files of the form
+    resources\cua\win-x64\<culture>\System.CommandLine.resources.dll
+    for cs, de, es, fr, it, ja, ko, pl, pt-BR, ru, tr, zh-Hans and
+    zh-Hant.
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.CommandLine/2.0.14
+          https://github.com/dotnet/command-line-api
+          (NuGet repository field: https://github.com/dotnet/dotnet,
+          commit 0427b9abbead3fa64c6655eb4290c537397131fa)
+  License text: dotnet-libraries-MIT.txt
+  Evidence: the main DLL is SHA-256 identical to the 2.0.14
+    lib/netstandard2.0/System.CommandLine.dll asset. Each of the 13
+    satellite assemblies is SHA-256 identical to the corresponding
+    2.0.14 lib/netstandard2.0/<culture>/System.CommandLine.resources.dll
+    asset. They identify as System.CommandLine.resources 2.0.14.0, file
+    version 2.0.1426.52326, informational version
+    2.0.14+0427b9abbead3fa64c6655eb4290c537397131fa and copyright
+    © Microsoft Corporation. All rights reserved.
+
+System.ComponentModel.Annotations 4.5.0
+  Shipped: resources\cua\win-x64\System.ComponentModel.Annotations.dll
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    and assembly metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.ComponentModel.Annotations/4.5.0
+          NuGet project URL: https://dot.net/
+          License/notice source: https://github.com/dotnet/corefx
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-componentmodel-annotations-4.5.0-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 4.5.0 lib/net461 asset.
+
+System.IO.Pipelines 11.0.0
+  Shipped: resources\cua\win-x64\System.IO.Pipelines.dll
+           resources\cua-animator\win32-x64\System.IO.Pipelines.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.IO.Pipelines/11.0.0
+          https://github.com/dotnet/dotnet
+          (commit 297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f)
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-11.0-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 11.0.0 lib/net462 asset; the
+    animator lockfile also resolves 11.0.0.
+
+System.Memory 4.6.3
+  Shipped: resources\cua\win-x64\System.Memory.dll
+           resources\cua-animator\win32-x64\System.Memory.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Memory/4.6.3
+          https://github.com/dotnet/maintenance-packages
+          (commit f62ca0009b038cab4725a720f386623a969d73ad)
+  License text: dotnet-libraries-MIT.txt
+  Evidence: SHA-256 identical to the 4.6.3 lib/net462 asset; the
+    animator lockfile also resolves 4.6.3.
+
+System.Numerics.Vectors 4.6.1
+  Shipped: resources\cua\win-x64\System.Numerics.Vectors.dll
+           resources\cua-animator\win32-x64\System.Numerics.Vectors.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Numerics.Vectors/4.6.1
+          https://github.com/dotnet/maintenance-packages
+          (commit 6b84308c9ad012f53240d72c1d716d7e42546483)
+  License text: dotnet-libraries-MIT.txt
+  Evidence: SHA-256 identical to the 4.6.1 lib/net462 asset; the
+    animator lockfile also resolves 4.6.1.
+
+System.Runtime.CompilerServices.Unsafe 6.1.2
+  Shipped: resources\cua\win-x64\System.Runtime.CompilerServices.Unsafe.dll
+           resources\cua-animator\win32-x64\System.Runtime.CompilerServices.Unsafe.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Runtime.CompilerServices.Unsafe/6.1.2
+          https://github.com/dotnet/maintenance-packages
+          (commit f62ca0009b038cab4725a720f386623a969d73ad)
+  License text: dotnet-libraries-MIT.txt
+  Evidence: SHA-256 identical to the 6.1.2 lib/net462 asset; the
+    animator lockfile also resolves 6.1.2.
+
+System.Text.Encodings.Web 11.0.0
+  Shipped: resources\cua\win-x64\System.Text.Encodings.Web.dll
+           resources\cua-animator\win32-x64\System.Text.Encodings.Web.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Text.Encodings.Web/11.0.0
+          https://github.com/dotnet/dotnet
+          (commit 297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f)
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-11.0-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 11.0.0 lib/net462 asset; the
+    animator lockfile also resolves 11.0.0.
+
+System.Text.Json 11.0.0
+  Shipped: resources\cua\win-x64\System.Text.Json.dll
+           resources\cua-animator\win32-x64\System.Text.Json.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Text.Json/11.0.0
+          https://github.com/dotnet/dotnet
+          (commit 297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f)
+  License text: dotnet-libraries-MIT.txt
+  Third-party notices: dotnet-11.0-THIRD-PARTY-NOTICES.txt
+  Evidence: SHA-256 identical to the 11.0.0 lib/net462 asset; the
+    animator lockfile also resolves 11.0.0.
+
+System.Threading.Tasks.Extensions 4.6.3
+  Shipped: resources\cua\win-x64\System.Threading.Tasks.Extensions.dll
+           resources\cua-animator\win32-x64\System.Threading.Tasks.Extensions.dll
+           (byte-identical in both directories)
+  License: MIT
+  Copyright: Copyright (c) .NET Foundation and Contributors; package
+    metadata: © Microsoft Corporation. All rights reserved.
+  Source: https://www.nuget.org/packages/System.Threading.Tasks.Extensions/4.6.3
+          https://github.com/dotnet/maintenance-packages
+          (commit f62ca0009b038cab4725a720f386623a969d73ad)
+  License text: dotnet-libraries-MIT.txt
+  Evidence: SHA-256 identical to the 4.6.3 lib/net462 asset; the
+    animator lockfile also resolves 4.6.3.
+
+MIT - Windows API Code Pack
+---------------------------
+
+WindowsAPICodePack 8.0.15.2 (NuGet package ID WindowsAPICodePack)
+  Shipped: resources\cua\win-x64\Microsoft.WindowsAPICodePack.Core.dll
+           resources\cua\win-x64\Microsoft.WindowsAPICodePack.dll
+           resources\cua\win-x64\Microsoft.WindowsAPICodePack.ExtendedLinguisticServices.dll
+           resources\cua\win-x64\Microsoft.WindowsAPICodePack.Sensors.dll
+           resources\cua\win-x64\Microsoft.WindowsAPICodePack.Shell.dll
+           resources\cua\win-x64\Microsoft.WindowsAPICodePack.ShellExtensions.dll
+  License: MIT
+  Copyright: Copyright (c) 2009 - 2010 Microsoft Corporation, then
+    modifications by Peter William Wagner 2017 - 2026.
+    Package authors: Microsoft Corporation, Jacob Slusser, Peter
+    William Wagner.
+  Source: https://www.nuget.org/packages/WindowsAPICodePack/8.0.15.2
+          https://github.com/Wagnerp/Windows-API-CodePack-NET
+          (commit 9db2fee6bd770a6b896d098a50ed1c1a6795e87a)
+  License text: windowsapicodepack-MIT.txt
+  Evidence: all six DLLs have assembly/file version 8.0.15.2 and
+    informational version 1.0.0+9db2fee6bd770a6b896d098a50ed1c1a6795e87a,
+    matching WindowsAPICodePack 8.0.15.2. They are not byte-identical
+    to any of the package's per-framework assets (the package targets
+    net462, net47, net471, net472, net48, net481, net8.0, net9.0 and
+    net10.0), so identification rests on the assembly metadata.
+
+MIT - Vortice
+-------------
+
+Vortice.D3DCompiler 2.4.2
+  Shipped: resources\cua-animator\win32-x64\Vortice.D3DCompiler.dll
+  License: MIT
+  Copyright: Copyright (c) Amer Koleci and Contributors
+  Source: https://www.nuget.org/packages/Vortice.D3DCompiler/2.4.2
+          https://github.com/amerkoleci/Vortice.Windows
+          (commit 2feee0fc9c67a8335e8d2129c2654f3f00b58366)
+  License text: vortice-windows-MIT.txt
+  Evidence: animator packages.lock.json resolves 2.4.2; file version
+    2.4.2.0 and informational version 2.4.2+2feee0fc9c67a8335e8d2129c2654f3f00b58366
+    match. The DLL is not byte-identical to the package assets.
+
+Vortice.Direct3D12 2.4.2
+  Shipped: resources\cua-animator\win32-x64\Vortice.Direct3D12.dll
+  License: MIT
+  Copyright: Copyright (c) Amer Koleci and Contributors
+  Source: https://www.nuget.org/packages/Vortice.Direct3D12/2.4.2
+          https://github.com/amerkoleci/Vortice.Windows
+          (commit 2feee0fc9c67a8335e8d2129c2654f3f00b58366)
+  License text: vortice-windows-MIT.txt
+  Evidence: animator packages.lock.json resolves 2.4.2; file version
+    2.4.2.0 and informational version 2.4.2+2feee0fc9c67a8335e8d2129c2654f3f00b58366
+    match. The DLL is not byte-identical to the package assets.
+
+Vortice.DirectX 2.4.2
+  Shipped: resources\cua-animator\win32-x64\Vortice.DirectX.dll
+  License: MIT
+  Copyright: Copyright (c) Amer Koleci and Contributors
+  Source: https://www.nuget.org/packages/Vortice.DirectX/2.4.2
+          https://github.com/amerkoleci/Vortice.Windows
+          (commit 2feee0fc9c67a8335e8d2129c2654f3f00b58366)
+  License text: vortice-windows-MIT.txt
+  Evidence: animator packages.lock.json resolves 2.4.2; file version
+    2.4.2.0 and informational version 2.4.2+2feee0fc9c67a8335e8d2129c2654f3f00b58366
+    match. The DLL is not byte-identical to the package assets.
+
+Vortice.DXGI 2.4.2
+  Shipped: resources\cua-animator\win32-x64\Vortice.DXGI.dll
+  License: MIT
+  Copyright: Copyright (c) Amer Koleci and Contributors
+  Source: https://www.nuget.org/packages/Vortice.DXGI/2.4.2
+          https://github.com/amerkoleci/Vortice.Windows
+          (commit 2feee0fc9c67a8335e8d2129c2654f3f00b58366)
+  License text: vortice-windows-MIT.txt
+  Evidence: animator packages.lock.json resolves 2.4.2; file version
+    2.4.2.0 and informational version 2.4.2+2feee0fc9c67a8335e8d2129c2654f3f00b58366
+    match. The DLL is not byte-identical to the package assets.
+
+Vortice.Mathematics 1.4.25
+  Shipped: resources\cua-animator\win32-x64\Vortice.Mathematics.dll
+  License: MIT
+  Copyright: Copyright (c) Amer Koleci and contributors. (repository
+    LICENSE); package and assembly metadata: Copyright © Amer Koleci
+    and Contributors
+  Source: https://www.nuget.org/packages/Vortice.Mathematics/1.4.25
+          https://github.com/amerkoleci/Vortice.Mathematics
+          (commit d5728c1c41b854cb75814005f16e9078c09a91d3)
+  License text: vortice-mathematics-MIT.txt
+  Evidence: animator packages.lock.json resolves 1.4.25; file version
+    1.4.25.54642 and informational version 1.4.25+d5728c1c41 match.
+    The DLL is not byte-identical to the package assets.
+
+MIT - SharpGen
+--------------
+
+SharpGen.Runtime 2.0.0-beta.13
+  Shipped: resources\cua-animator\win32-x64\SharpGen.Runtime.dll
+  License: MIT
+  Copyright: Copyright (c) 2010-2017 Alexandre Mutel, 2017 Jeremy
+    Koritzinsky (repository LICENSE.txt). Package and assembly metadata:
+    (c) 2010-2017 Alexandre Mutel, 2017-2018 Jeremy Koritzinsky.
+  Source: https://www.nuget.org/packages/SharpGen.Runtime/2.0.0-beta.13
+          https://github.com/SharpGenTools/SharpGenTools
+          (commit 461a942deb05c6f82489d11eccfb3c05b2d85def)
+  License text: sharpgen-MIT.txt
+  Evidence: animator packages.lock.json resolves 2.0.0-beta.13;
+    informational version 2.0.0-beta.13+461a942deb05c6f82489d11eccfb3c05b2d85def
+    matches. The DLL is not byte-identical to the package assets.
+
+SharpGen.Runtime.COM 2.0.0-beta.13
+  Shipped: resources\cua-animator\win32-x64\SharpGen.Runtime.COM.dll
+  License: MIT
+  Copyright: Copyright (c) 2010-2017 Alexandre Mutel, 2017 Jeremy
+    Koritzinsky (repository LICENSE.txt). Package and assembly metadata:
+    (c) 2010-2017 Alexandre Mutel, 2017-2018 Jeremy Koritzinsky.
+  Source: https://www.nuget.org/packages/SharpGen.Runtime.COM/2.0.0-beta.13
+          https://github.com/SharpGenTools/SharpGenTools
+          (commit 461a942deb05c6f82489d11eccfb3c05b2d85def)
+  License text: sharpgen-MIT.txt
+  Evidence: animator packages.lock.json resolves 2.0.0-beta.13;
+    informational version 2.0.0-beta.13+461a942deb05c6f82489d11eccfb3c05b2d85def
+    matches. The DLL is not byte-identical to the package assets.
+
+License text files in this directory
+====================================
+
+dsh-cua-windows-MIT.txt
+  DSH helper: dsh-cua-windows.exe, CuaProtocol.dll. Already present in
+  this directory; byte-identical to the DSH package LICENSE.
+dsh-cua-animations-MIT.txt
+  DSH animator: dsh-cua-animator.exe. Already present in this
+  directory; byte-identical to the DSH package LICENSE.
+dotnet-libraries-MIT.txt
+  Microsoft .NET packages listed above. Copyright (c) .NET Foundation
+  and Contributors, All rights reserved.
+humanizer-MIT.txt
+  Humanizer.Core 3.0.10. Includes the Inflector and ByteSize notices.
+json-everything-MIT.txt
+  Json.More.Net 3.0.1, JsonPointer.Net 7.0.2, JsonSchema.Net 9.4.0.
+json-everything-OSMFEULA.txt
+  The same three json-everything packages; the NuGet binary-release
+  maintenance fee agreement.
+windowsapicodepack-MIT.txt
+  WindowsAPICodePack 8.0.15.2 (all six DLLs).
+sharpgen-MIT.txt
+  SharpGen.Runtime and SharpGen.Runtime.COM 2.0.0-beta.13.
+vortice-windows-MIT.txt
+  Vortice.D3DCompiler, Vortice.Direct3D12, Vortice.DirectX and
+  Vortice.DXGI 2.4.2.
+vortice-mathematics-MIT.txt
+  Vortice.Mathematics 1.4.25.
+dotnet-11.0-THIRD-PARTY-NOTICES.txt
+  Supplied by Microsoft with Microsoft.Bcl.AsyncInterfaces 11.0.0,
+  System.IO.Pipelines 11.0.0, System.Text.Encodings.Web 11.0.0 and
+  System.Text.Json 11.0.0. The four packages carry the same file.
+dotnet-10.0-THIRD-PARTY-NOTICES.txt
+  Supplied with System.Collections.Immutable 10.0.5.
+dotnet-bcl-hashcode-1.1.1-THIRD-PARTY-NOTICES.txt
+  Supplied with Microsoft.Bcl.HashCode 1.1.1.
+dotnet-componentmodel-annotations-4.5.0-THIRD-PARTY-NOTICES.txt
+  Supplied with System.ComponentModel.Annotations 4.5.0.
+
+The other license files in this directory cover unrelated WinIsland
+components and are not part of this CUA audit.
+
+Complete file inventory (58 files)
+==================================
+Format: file -> component (license text)
+
+resources\cua\win-x64\ - 37 binaries, 1 runtime file (38 files)
+  CuaProtocol.dll -> DSH @deepseek-ai/dsh-cua-windows 0.3.0-rc.3
+    (dsh-cua-windows-MIT.txt)
+  dsh-cua-windows.exe -> DSH @deepseek-ai/dsh-cua-windows 0.3.0-rc.3
+    (dsh-cua-windows-MIT.txt)
+  Humanizer.dll -> Humanizer.Core 3.0.10 (humanizer-MIT.txt)
+  Json.More.dll -> Json.More.Net 3.0.1 (json-everything-MIT.txt,
+    json-everything-OSMFEULA.txt)
+  JsonPointer.Net.dll -> JsonPointer.Net 7.0.2 (json-everything-MIT.txt,
+    json-everything-OSMFEULA.txt)
+  JsonSchema.Net.dll -> JsonSchema.Net 9.4.0 (json-everything-MIT.txt,
+    json-everything-OSMFEULA.txt)
+  Microsoft.Bcl.AsyncInterfaces.dll -> Microsoft.Bcl.AsyncInterfaces
+    11.0.0 (dotnet-libraries-MIT.txt)
+  Microsoft.WindowsAPICodePack.Core.dll -> WindowsAPICodePack 8.0.15.2
+    (windowsapicodepack-MIT.txt)
+  Microsoft.WindowsAPICodePack.dll -> WindowsAPICodePack 8.0.15.2
+    (windowsapicodepack-MIT.txt)
+  Microsoft.WindowsAPICodePack.ExtendedLinguisticServices.dll ->
+    WindowsAPICodePack 8.0.15.2 (windowsapicodepack-MIT.txt)
+  Microsoft.WindowsAPICodePack.Sensors.dll -> WindowsAPICodePack
+    8.0.15.2 (windowsapicodepack-MIT.txt)
+  Microsoft.WindowsAPICodePack.Shell.dll -> WindowsAPICodePack 8.0.15.2
+    (windowsapicodepack-MIT.txt)
+  Microsoft.WindowsAPICodePack.ShellExtensions.dll -> WindowsAPICodePack
+    8.0.15.2 (windowsapicodepack-MIT.txt)
+  System.Buffers.dll -> System.Buffers 4.6.1 (dotnet-libraries-MIT.txt)
+  System.Collections.Immutable.dll -> System.Collections.Immutable
+    10.0.5 (dotnet-libraries-MIT.txt)
+  System.CommandLine.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  cs\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  de\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  es\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  fr\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  it\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  ja\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  ko\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  pl\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  pt-BR\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  ru\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  tr\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  zh-Hans\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  zh-Hant\System.CommandLine.resources.dll -> System.CommandLine 2.0.14
+    (dotnet-libraries-MIT.txt)
+  System.ComponentModel.Annotations.dll -> System.ComponentModel.Annotations
+    4.5.0 (dotnet-libraries-MIT.txt)
+  System.IO.Pipelines.dll -> System.IO.Pipelines 11.0.0
+    (dotnet-libraries-MIT.txt)
+  System.Memory.dll -> System.Memory 4.6.3 (dotnet-libraries-MIT.txt)
+  System.Numerics.Vectors.dll -> System.Numerics.Vectors 4.6.1
+    (dotnet-libraries-MIT.txt)
+  System.Runtime.CompilerServices.Unsafe.dll ->
+    System.Runtime.CompilerServices.Unsafe 6.1.2
+    (dotnet-libraries-MIT.txt)
+  System.Text.Encodings.Web.dll -> System.Text.Encodings.Web 11.0.0
+    (dotnet-libraries-MIT.txt)
+  System.Text.Json.dll -> System.Text.Json 11.0.0
+    (dotnet-libraries-MIT.txt)
+  System.Threading.Tasks.Extensions.dll ->
+    System.Threading.Tasks.Extensions 4.6.3 (dotnet-libraries-MIT.txt)
+  dsh-cua-windows.exe.config -> DSH @deepseek-ai/dsh-cua-windows
+    0.3.0-rc.3 (dsh-cua-windows-MIT.txt)
+
+resources\cua-animator\win32-x64\ - 18 binaries, 2 runtime files (20 files)
+  dsh-cua-animator.exe -> DSH @deepseek-ai/dsh-cua-animations 0.3.0-rc.3
+    (dsh-cua-animations-MIT.txt)
+  Microsoft.Bcl.AsyncInterfaces.dll -> Microsoft.Bcl.AsyncInterfaces
+    11.0.0 (dotnet-libraries-MIT.txt)
+  Microsoft.Bcl.HashCode.dll -> Microsoft.Bcl.HashCode 1.1.1
+    (dotnet-libraries-MIT.txt)
+  SharpGen.Runtime.COM.dll -> SharpGen.Runtime.COM 2.0.0-beta.13
+    (sharpgen-MIT.txt)
+  SharpGen.Runtime.dll -> SharpGen.Runtime 2.0.0-beta.13
+    (sharpgen-MIT.txt)
+  System.Buffers.dll -> System.Buffers 4.6.1 (dotnet-libraries-MIT.txt)
+  System.IO.Pipelines.dll -> System.IO.Pipelines 11.0.0
+    (dotnet-libraries-MIT.txt)
+  System.Memory.dll -> System.Memory 4.6.3 (dotnet-libraries-MIT.txt)
+  System.Numerics.Vectors.dll -> System.Numerics.Vectors 4.6.1
+    (dotnet-libraries-MIT.txt)
+  System.Runtime.CompilerServices.Unsafe.dll ->
+    System.Runtime.CompilerServices.Unsafe 6.1.2
+    (dotnet-libraries-MIT.txt)
+  System.Text.Encodings.Web.dll -> System.Text.Encodings.Web 11.0.0
+    (dotnet-libraries-MIT.txt)
+  System.Text.Json.dll -> System.Text.Json 11.0.0
+    (dotnet-libraries-MIT.txt)
+  System.Threading.Tasks.Extensions.dll ->
+    System.Threading.Tasks.Extensions 4.6.3 (dotnet-libraries-MIT.txt)
+  Vortice.D3DCompiler.dll -> Vortice.D3DCompiler 2.4.2
+    (vortice-windows-MIT.txt)
+  Vortice.Direct3D12.dll -> Vortice.Direct3D12 2.4.2
+    (vortice-windows-MIT.txt)
+  Vortice.DirectX.dll -> Vortice.DirectX 2.4.2 (vortice-windows-MIT.txt)
+  Vortice.DXGI.dll -> Vortice.DXGI 2.4.2 (vortice-windows-MIT.txt)
+  Vortice.Mathematics.dll -> Vortice.Mathematics 1.4.25
+    (vortice-mathematics-MIT.txt)
+  dsh-cua-animator.exe.config -> DSH @deepseek-ai/dsh-cua-animations
+    0.3.0-rc.3 (dsh-cua-animations-MIT.txt)
+  dsh-cua-animator.json -> DSH @deepseek-ai/dsh-cua-animations
+    0.3.0-rc.3 (dsh-cua-animations-MIT.txt)
+
+Notes and open items
+====================
+
+1. Unresolved components, versions or licenses: none among the 55
+   shipped binaries. Every one of the 58 files is assigned to a component
+   above, and every third-party component has a license text and, where
+   the NuGet package supplies one, a third-party notice file in this
+   directory.
+
+2. Identification limits: the installed @deepseek-ai/dsh-cua-windows
+   package has no NuGet lockfile, and four helper dependencies
+   (Json.More.Net 3.0.1, JsonPointer.Net 7.0.2, JsonSchema.Net 9.4.0
+   and WindowsAPICodePack 8.0.15.2) are not byte-identical to the NuGet
+   package assets. Their versions are confirmed by assembly file
+   versions and by informational versions that embed the exact
+   repository commit of the corresponding NuGet package. The animator's
+   versions are confirmed by its packages.lock.json. The DSH package
+   files themselves are confirmed by SHA-256 equality.
+
+3. The json-everything OSMFEULA is a binary-release maintenance-fee
+   agreement in addition to the MIT license. The MIT license permits
+   redistribution with the copyright and permission notice; the EULA's
+   fee condition is limited to revenue-generating users with annual
+   gross revenue of at least US$10,000. The project maintainers should
+   decide whether that condition applies to WinIsland's distribution;
+   it does not affect the MIT permission to redistribute the binaries.
+
+4. Copyright-line variations recorded above: SharpGen's repository
+   LICENSE.txt says "2017 Jeremy Koritzinsky" while its package and
+   assembly metadata say "2017-2018 Jeremy Koritzinsky"; Microsoft's
+   .NET license text says ".NET Foundation and Contributors" while the
+   package nuspec and assembly copyright fields say "© Microsoft
+   Corporation. All rights reserved."; Humanizer's assembly metadata
+   says "© 2012 - 2026 .NET Foundation and Contributors". The license
+   texts in this directory are the official ones at the packaged
+   commits.
+
+5. Localized resources: the 13 System.CommandLine resource assemblies
+   under cs\, de\, es\, fr\, it\, ja\, ko\, pl\, pt-BR\, ru\, tr\,
+   zh-Hans\ and zh-Hant\ are present in resources\cua\win-x64 and are
+   redistributed. They are part of System.CommandLine 2.0.14 and are
+   listed in that component's entry and in the file inventory above.
+   Not shipped here: the DSH packages' PDB files (CuaProtocol.pdb and
+   dsh-cua-animator.pdb) and dsh-cua-windows.log are not present in
+   either audited directory. The animator's packages.lock.json resolves
+   System.ValueTuple 4.6.2, but no System.ValueTuple.dll is present in
+   either audited directory.
+
+6. The .NET THIRD-PARTY-NOTICES files are Microsoft's notices for
+   third-party components of the .NET runtime. They are included as
+   supplied with the NuGet packages ("provided for information only")
+   and are not an additional license declaration for the MIT-licensed
+   packages listed above.

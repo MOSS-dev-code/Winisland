@@ -1,0 +1,39 @@
+/target/
+/dist/
+/release_notes.txt
+
+# Bundled speech weights are runtime artifacts, not source. They are distributed with
+# each release because GitHub rejects individual files larger than 100 MB.
+/resources/lingosoul/models/
+
+# Keep local credentials, logs and editor/OS state out of source snapshots.
+.env
+.env.*
+*.log
+*.pdb
+*.tmp
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*.kdbx
+*.db
+*.sqlite
+*.sqlite3
+.vscode/
+Thumbs.db
+.DS_Store
+
+.idea/
+/.claude/
+/.planning/
+/.trae/
+/my-winisland-plugin/
+
+/Page/node_modules/
+/Page/dist/
+/Page/*.tsbuildinfo
+/Page/changelog.md
+/Page/zh/changelog.md
