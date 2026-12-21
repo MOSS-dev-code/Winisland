@@ -19,6 +19,8 @@ WinIsland 是一款面向 Windows 的 Dynamic Island（灵动岛）桌面应用�
 
 预编译安装包和更新包通过本仓库的 [Releases](https://github.com/MOSS-dev-code/Winisland/releases) 发布；请以发布页实际提供的资产与安装说明为准。
 
+安装程序会把本 `README.md` 与 `LICENSE` 一并安装到应用目录。
+
 运行环境要求：
 
 - 64 位 Windows，具备可用的 Direct3D 12 图形环境。

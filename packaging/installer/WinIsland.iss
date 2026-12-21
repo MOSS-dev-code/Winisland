@@ -53,6 +53,8 @@ SetupLogging=yes
 [Files]
 Source: "{#SourceDirectory}\WinIsland.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#SourceDirectory}\WinIslandUpdater.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+Source: "{#SourceDirectory}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDirectory}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDirectory}\sherpa-onnx-c-api.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace skipifsourcedoesntexist
 Source: "{#SourceDirectory}\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace skipifsourcedoesntexist
 Source: "{#SourceDirectory}\onnxruntime_providers_shared.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace skipifsourcedoesntexist

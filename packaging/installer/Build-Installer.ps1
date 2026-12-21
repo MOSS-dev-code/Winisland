@@ -110,6 +110,9 @@ if (-not $WithoutLingoSoul) {
 Copy-Item -Path (Join-Path $repositoryRoot 'resources\icon-dark.png') -Destination (Join-Path $resourceDirectory 'icon-dark.png') -Force
 Copy-Item -Path (Join-Path $repositoryRoot 'resources\icon-dark.ico') -Destination (Join-Path $resourceDirectory 'icon-dark.ico') -Force
 Copy-Item -Path (Join-Path $repositoryRoot 'resources\licenses') -Destination $resourceDirectory -Recurse -Force
+# Keep project attribution in the installed application directory.
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'README.md') -Destination (Join-Path $stageDirectory 'README.md') -Force
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LICENSE') -Destination (Join-Path $stageDirectory 'LICENSE') -Force
 Copy-Item -Path (Join-Path $repositoryRoot 'packaging\identity\Install-Identity.ps1') -Destination (Join-Path $identityDirectory 'Install-Identity.ps1') -Force
 Copy-Item -Path (Join-Path $repositoryRoot 'packaging\identity\Remove-Identity.ps1') -Destination (Join-Path $identityDirectory 'Remove-Identity.ps1') -Force
 
