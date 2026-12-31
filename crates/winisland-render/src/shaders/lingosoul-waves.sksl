@@ -1,4 +1,3 @@
-// Modified by MOSS-dev-code, 2026-12;
 // LingoSoul spindle waves ported from https://github.com/neeldedkawala/ios-siri-animation
 // Copyright (c) 2026 Neel Dedkawala. MIT license: ../../licenses/ios-siri-animation-LICENSE.
 const float kLingoSoulUnitWidth = 53.0;

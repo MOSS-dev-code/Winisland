@@ -176,7 +176,10 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        let config = load_config();
+        let mut config = load_config();
+        if crate::core::smtc::ensure_bodian_option(&mut config) {
+            crate::core::persistence::save_config(&config);
+        }
         crate::ui::widget::resource_usage::set_configs(
             &config.resource_metrics,
             &config.compact_resource_metrics,
@@ -640,6 +643,17 @@ impl App {
         } else {
             &self.smtc_media_info.source_app_id
         }
+    }
+
+    fn cycle_playback_mode(&self) {
+        if self.plugin_media_source.is_some()
+            || !self.config.smtc_enabled
+            || !self.smtc_media_info.playback_mode_supported
+        {
+            return;
+        }
+        self.smtc
+            .request_playback_mode(self.smtc_media_info.playback_mode.next());
     }
 
     fn dispatch_media_command(&self, command: u32, position_ms: u64) {

@@ -6,7 +6,7 @@ mod visualizer;
 
 pub use audio_controls::{
     AudioPanel, audio_controls_animating, audio_panel, begin_output_scroll_drag,
-    close_audio_panel_soon, drag_output_scroll, end_output_scroll_drag, output_button_rect,
+    close_audio_panel_soon, drag_output_scroll, end_output_scroll_drag, left_button_rect,
     output_list_rect, output_row_at, output_scroll_dragging, scroll_output_list, set_audio_pointer,
     set_audio_state, set_volume_dragging, step_volume, toggle_audio_panel, volume_bar_rect,
     volume_button_rect, volume_level_at,
@@ -491,6 +491,8 @@ pub fn draw_music_page(params: DrawMusicPageParams<'_>) {
             scale,
             alpha: page_alpha,
             text_color,
+            playback_mode: media.playback_mode,
+            playback_mode_supported: media.playback_mode_supported,
         });
 
         let btn_cx = ox + w / 2.0;

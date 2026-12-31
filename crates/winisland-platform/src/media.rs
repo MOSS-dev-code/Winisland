@@ -28,6 +28,10 @@ pub trait MediaSessionHandle: Send + Sync {
     fn timeline(&self) -> Option<Timeline>;
     /// Sends a transport command; false means rejected, errors mean backend failure.
     fn send(&self, command: MediaCommand) -> Result<bool, PlatformError>;
+    /// Reads the current playback mode; `None` when the player does not report repeat/shuffle.
+    fn playback_mode(&self) -> Option<crate::MediaPlaybackMode>;
+    /// Asks the player to use a playback mode; false means rejected or unsupported.
+    fn set_playback_mode(&self, mode: crate::MediaPlaybackMode) -> Result<bool, PlatformError>;
     /// Reads a thumbnail; stale, terminal, and backend failures remain distinct.
     fn thumbnail(&self, expected_title: &str) -> Result<Vec<u8>, ThumbnailError>;
 }

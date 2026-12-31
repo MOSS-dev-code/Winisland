@@ -3,12 +3,12 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use winisland_platform::{MediaCommand, MediaContext};
+use winisland_platform::{MediaCommand, MediaContext, MediaPlaybackMode};
 use winisland_utils::poll::Every;
 
 use winisland_core::lyrics::LyricsMode;
 
-use super::bodian::{FallbackMediaContext, SOURCE_APP_ID as BODIAN_APP_ID};
+use super::bodian::FallbackMediaContext;
 use super::properties::{ThumbnailFetcher, TimelineCache, fetch_properties};
 use super::session::{auto_allow_new_apps, get_target_session};
 use super::{
@@ -84,13 +84,13 @@ pub(super) fn smtc_poll_loop(channels: WorkerChannels, cancel: CancellationToken
         current_show_secondary_lyrics = show;
     }
     while let Ok(apps) = allowed_apps_rx.try_recv() {
-        current_allowed_apps = with_bodian_fallback(apps);
+        current_allowed_apps = apps;
     }
 
     let mut session_worker = super::sessions::SessionWorker::new(session_bridge);
     let mut media_state = MediaUpdateState {
         preferred: None,
-        allowed_apps: with_bodian_fallback(current_allowed_apps),
+        allowed_apps: current_allowed_apps,
         known_apps,
         last_session_seen: Instant::now(),
         last_was_playing: false,
@@ -188,7 +188,7 @@ pub(super) fn smtc_poll_loop(channels: WorkerChannels, cancel: CancellationToken
             );
         }
         while let Ok(apps) = allowed_apps_rx.try_recv() {
-            media_state.allowed_apps = with_bodian_fallback(apps);
+            media_state.allowed_apps = apps;
         }
 
         let next_enabled = *enabled_rx.borrow_and_update();
@@ -254,12 +254,34 @@ pub(super) fn smtc_poll_loop(channels: WorkerChannels, cancel: CancellationToken
                 .clone()
                 .or_else(|| get_target_session(manager.as_ref(), &media_state.allowed_apps))
             {
+                let source_app_id = session.source_app_id().unwrap_or_default();
                 let command = match cmd {
-                    PlaybackCommand::Toggle => MediaCommand::Toggle,
-                    PlaybackCommand::Next => MediaCommand::Next,
-                    PlaybackCommand::Prev => MediaCommand::Previous,
+                    PlaybackCommand::Toggle => Some(MediaCommand::Toggle),
+                    PlaybackCommand::Next => Some(MediaCommand::Next),
+                    PlaybackCommand::Prev => Some(MediaCommand::Previous),
+                    PlaybackCommand::SetPlaybackMode(mode) => {
+                        apply_playback_mode(&session, &info_tx, &source_app_id, mode);
+                        None
+                    }
                 };
-                let _ = session.send(command);
+                if let Some(command) = command {
+                    let _ = session.send(command);
+                }
+            } else if matches!(cmd, PlaybackCommand::SetPlaybackMode(_)) {
+                log::warn!("SMTC: ignored playback mode without an active session");
+                let changed = info_tx.send_if_modified(|info| {
+                    if info.playback_mode == MediaPlaybackMode::default()
+                        && !info.playback_mode_supported
+                    {
+                        return false;
+                    }
+                    info.playback_mode = MediaPlaybackMode::default();
+                    info.playback_mode_supported = false;
+                    true
+                });
+                if changed {
+                    crate::platform::wake();
+                }
             }
         }
 
@@ -459,12 +481,63 @@ fn refresh_current_lyrics(
     );
 }
 
-fn with_bodian_fallback(mut apps: Vec<String>) -> Vec<String> {
-    if !apps
-        .iter()
-        .any(|app_id| app_id.eq_ignore_ascii_case(BODIAN_APP_ID))
-    {
-        apps.push(BODIAN_APP_ID.to_owned());
+fn apply_playback_mode(
+    session: &std::sync::Arc<dyn winisland_platform::MediaSessionHandle>,
+    info_tx: &watch::Sender<MediaInfo>,
+    source_app_id: &str,
+    mode: MediaPlaybackMode,
+) {
+    let mut candidate = mode;
+    for _ in 0..3 {
+        match session.set_playback_mode(candidate) {
+            Ok(true) => {
+                log::info!("SMTC: playback mode -> {candidate:?}");
+                let changed = info_tx.send_if_modified(|info| {
+                    if info.title.is_empty()
+                        || info.source_app_id != source_app_id
+                        || !info.playback_mode_supported
+                        || info.playback_mode == candidate
+                    {
+                        return false;
+                    }
+                    info.playback_mode = candidate;
+                    true
+                });
+                if changed {
+                    crate::platform::wake();
+                }
+                return;
+            }
+            Ok(false) => log::warn!("SMTC: media session rejected playback mode {candidate:?}"),
+            Err(error) => log::warn!("SMTC: playback mode {candidate:?} failed: {error}"),
+        }
+        // Players may expose only some of the modes. Skip an unsupported mode and try the
+        // remaining ones rather than trapping the button on a value it can never apply.
+        candidate = candidate.next();
     }
-    apps
+    log::warn!("SMTC: media session supports no playback mode change");
+    restore_playback_mode(session.as_ref(), info_tx, source_app_id);
+}
+
+fn restore_playback_mode(
+    session: &dyn winisland_platform::MediaSessionHandle,
+    info_tx: &watch::Sender<MediaInfo>,
+    source_app_id: &str,
+) {
+    let reported = session.playback_mode();
+    let actual = reported.unwrap_or_default();
+    let changed = info_tx.send_if_modified(|info| {
+        if info.title.is_empty()
+            || info.source_app_id != source_app_id
+            || (info.playback_mode == actual && info.playback_mode_supported == reported.is_some())
+        {
+            return false;
+        }
+        info.playback_mode = actual;
+        info.playback_mode_supported = reported.is_some();
+        true
+    });
+    if changed {
+        crate::platform::wake();
+    }
 }

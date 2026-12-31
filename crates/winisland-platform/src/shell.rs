@@ -86,12 +86,15 @@ pub trait ShellIntegration {
         source_app_id: &str,
         fraction: f32,
     ) -> Result<bool, PlatformError>;
+    /// Clicks a known local media app's playback-mode control when it has no SMTC repeat or
+    /// shuffle command. Returns false for an unknown app or when its window is unavailable.
+    fn cycle_playback_mode_fallback(&self, source_app_id: &str) -> Result<bool, PlatformError>;
     /// Decodes an image with the OS imaging stack as a fallback for formats the built-in
     /// decoder does not support, scales its longest side to at most `max_side`, flattens
     /// transparency onto white, and returns JPEG bytes. Blocking; call off the UI thread.
     fn decode_image_jpeg(&self, path: &Path, max_side: u32) -> Result<Vec<u8>, PlatformError>;
-    /// Reports whether a process with this executable name is running.
-    fn process_running(&self, executable_name: &str) -> bool;
+    /// Reports whether a running executable's file name contains this case-insensitive fragment.
+    fn process_running_matching(&self, executable_fragment: &str) -> bool;
 }
 
 /// Owns a single-instance OS lock until dropped.

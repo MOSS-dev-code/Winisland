@@ -145,6 +145,8 @@ pub struct SettingsSpec {
     pub logical_size: LogicalWindowSize,
     pub monitor: Option<MonitorId>,
     pub resizable: bool,
+    /// Lets self-drawn windows stay hidden until their first presented frame.
+    pub visible_on_create: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -385,6 +387,27 @@ pub struct MediaCapabilities {
     pub next: bool,
     pub previous: bool,
     pub seek: bool,
+}
+
+/// The three playback modes exposed by the music controls. Shuffle wins over the repeat
+/// setting when a player reports both, because players commonly keep repeat enabled while
+/// shuffling the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaPlaybackMode {
+    #[default]
+    ListLoop,
+    SingleLoop,
+    Shuffle,
+}
+
+impl MediaPlaybackMode {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::ListLoop => Self::SingleLoop,
+            Self::SingleLoop => Self::Shuffle,
+            Self::Shuffle => Self::ListLoop,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

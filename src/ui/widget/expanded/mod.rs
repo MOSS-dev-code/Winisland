@@ -1,4 +1,5 @@
 pub mod calendar;
+pub mod pet;
 pub mod resource_usage;
 pub mod settings;
 pub mod time;
@@ -141,7 +142,7 @@ pub(crate) fn draw_widget_text_centered(
 pub fn widget_animates(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::Clock | WidgetKind::Calendar | WidgetKind::ResourceUsage
+        WidgetKind::Clock | WidgetKind::Calendar | WidgetKind::ResourceUsage | WidgetKind::Pet
     )
 }
 
@@ -165,6 +166,7 @@ pub fn draw_widget(
         WidgetKind::ResourceUsage => resource_usage::draw_resource_usage_widget(
             painter, x, y, w, h, scale, alpha, text_color,
         ),
+        WidgetKind::Pet => pet::draw_pet_widget(painter, x, y, w, h, scale, alpha, text_color),
         WidgetKind::Settings => {
             settings::draw_settings_widget(painter, x, y, w, h, scale, alpha, text_color)
         }

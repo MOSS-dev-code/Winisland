@@ -108,6 +108,10 @@ impl WindowRef {
         window().set_minimized(self.0, minimized);
     }
 
+    pub(crate) fn bring_to_front(self) -> bool {
+        window().bring_to_front(self.0)
+    }
+
     pub(crate) fn set_maximized(self, maximized: bool) {
         window().set_maximized(self.0, maximized);
     }

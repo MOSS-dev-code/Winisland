@@ -326,6 +326,10 @@ impl App {
     }
 
     pub(super) fn open_settings(&mut self) {
+        if self.expanded {
+            self.expanded = false;
+            self.reset_page();
+        }
         if let Some(settings) = &self.settings {
             settings.bring_to_front();
             return;

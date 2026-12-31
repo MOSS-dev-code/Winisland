@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::utils::settings_ui::WidgetEditorHover;
+use crate::utils::settings_ui::{WidgetEditorHover, WidgetEditorMode};
 use winisland_utils::timing::take_elapsed;
 
 use super::{PLUGIN_DETAIL_KEY, SettingsApp, WIDGETS_PAGE_INDEX};
@@ -21,6 +21,16 @@ pub(super) fn animate_towards(value: &mut f32, target: f32, rate: f32, dt: f32) 
 impl SettingsApp {
     pub(crate) fn update_detected_apps(&mut self) {
         let mut changed = false;
+        if crate::core::smtc::bodian_available()
+            && !self
+                .detected_apps
+                .iter()
+                .any(|app| app.eq_ignore_ascii_case(crate::core::smtc::BODIAN_APP_ID))
+        {
+            self.detected_apps
+                .push(crate::core::smtc::BODIAN_APP_ID.to_owned());
+            changed = true;
+        }
         for app in &self.config.smtc_known_apps {
             if !self.detected_apps.contains(app) {
                 self.detected_apps.push(app.clone());
@@ -144,10 +154,14 @@ impl SettingsApp {
             self.update_detected_apps();
         }
 
+        let pet_animating = self.active_page == WIDGETS_PAGE_INDEX
+            && self.widget_editor_mode == WidgetEditorMode::Expanded
+            && !self.resource_editor_open;
         let has_anim = self.switch_anim.is_animating()
             || self.anim.is_animating()
             || self.widget_interaction_animating()
-            || self.page_order_animating();
+            || self.page_order_animating()
+            || pet_animating;
         let has_popup = self.popup.is_some();
         let is_scrolling = (self.target_scroll_y - self.scroll_y).abs() > 0.1;
         let is_widget_dragging = self.widget_drag_active();
@@ -164,7 +178,10 @@ impl SettingsApp {
             return Some(self.next_frame_deadline);
         }
 
-        let mut redraw = is_widget_dragging || is_number_input_active || self.switch_anim.tick();
+        let mut redraw = is_widget_dragging
+            || is_number_input_active
+            || self.switch_anim.tick()
+            || pet_animating;
         if self.anim.tick() {
             redraw = true;
         }

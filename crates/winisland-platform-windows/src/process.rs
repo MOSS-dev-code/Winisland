@@ -58,11 +58,11 @@ pub(crate) fn executable_name(process: HANDLE) -> Option<String> {
         .map(|name| name.to_string_lossy().into_owned())
 }
 
-pub(crate) fn running(executable_name: &str) -> bool {
-    let expected = Path::new(executable_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(executable_name);
+pub(crate) fn running_matching(executable_fragment: &str) -> bool {
+    let expected = executable_fragment.to_ascii_lowercase();
+    if expected.is_empty() {
+        return false;
+    }
     // SAFETY: the snapshot has no caller-owned pointers and is closed below.
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return false;
@@ -81,7 +81,7 @@ pub(crate) fn running(executable_name: &str) -> bool {
             .position(|character| *character == 0)
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
-        if name.eq_ignore_ascii_case(expected) {
+        if name.to_ascii_lowercase().contains(&expected) {
             found = true;
             break;
         }

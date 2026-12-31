@@ -178,11 +178,14 @@ impl ShellIntegration for WindowsShell {
     ) -> Result<bool, PlatformError> {
         media_fallback::seek(source_app_id, fraction)
     }
+    fn cycle_playback_mode_fallback(&self, source_app_id: &str) -> Result<bool, PlatformError> {
+        media_fallback::cycle_playback_mode(source_app_id)
+    }
     fn decode_image_jpeg(&self, path: &Path, max_side: u32) -> Result<Vec<u8>, PlatformError> {
         image_decode::decode_jpeg(path, max_side)
     }
-    fn process_running(&self, executable_name: &str) -> bool {
-        crate::process::running(executable_name)
+    fn process_running_matching(&self, executable_fragment: &str) -> bool {
+        crate::process::running_matching(executable_fragment)
     }
 }
 

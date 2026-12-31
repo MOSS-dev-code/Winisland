@@ -103,8 +103,14 @@ impl SettingsApp {
                 page.row_label(tr("no_sessions"));
             } else {
                 for app in &self.detected_apps {
+                    let name = app.split('!').next().unwrap_or(app);
+                    let label = if name.eq_ignore_ascii_case(crate::core::smtc::BODIAN_APP_ID) {
+                        tr("media_app_bodian")
+                    } else {
+                        name.to_owned()
+                    };
                     page.row_app(
-                        app.split('!').next().unwrap_or(app).to_string(),
+                        label,
                         self.config.smtc_apps.contains(app),
                         true,
                         MusicAction::App(app.clone()),
@@ -151,13 +157,13 @@ impl SettingsApp {
                 true
             }
             (MusicAction::App(app), ClickResult::AppItem(_)) => {
+                if !self.config.smtc_known_apps.contains(app) {
+                    self.config.smtc_known_apps.push(app.clone());
+                }
                 if self.config.smtc_apps.contains(app) {
                     self.config.smtc_apps.retain(|entry| entry != app);
                 } else {
                     self.config.smtc_apps.push(app.clone());
-                    if !self.config.smtc_known_apps.contains(app) {
-                        self.config.smtc_known_apps.push(app.clone());
-                    }
                 }
                 true
             }

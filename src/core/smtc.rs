@@ -11,6 +11,7 @@ use winisland_core::config::AppConfig;
 use winisland_core::lyrics::{
     LyricHighlight, LyricLine, LyricsMode, fetch_online_lyrics, load_local_lyrics,
 };
+use winisland_platform::MediaPlaybackMode;
 
 mod bodian;
 mod properties;
@@ -24,6 +25,33 @@ pub(crate) fn detect_active_apps_async() -> Job<Vec<String>> {
     Job::spawn_named("winisland-smtc-settings", || {
         crate::platform::media().detect_active_apps()
     })
+}
+
+pub(crate) const BODIAN_APP_ID: &str = bodian::SOURCE_APP_ID;
+
+pub(crate) fn bodian_available() -> bool {
+    bodian::available()
+}
+
+/// Registers the configurable Bodian fallback once on machines where it is installed.
+pub(crate) fn ensure_bodian_option(config: &mut AppConfig) -> bool {
+    if !bodian::available()
+        || config
+            .smtc_known_apps
+            .iter()
+            .any(|app| app.eq_ignore_ascii_case(BODIAN_APP_ID))
+    {
+        return false;
+    }
+    config.smtc_known_apps.push(BODIAN_APP_ID.to_owned());
+    if !config
+        .smtc_apps
+        .iter()
+        .any(|app| app.eq_ignore_ascii_case(BODIAN_APP_ID))
+    {
+        config.smtc_apps.push(BODIAN_APP_ID.to_owned());
+    }
+    true
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +76,8 @@ pub struct MediaInfo {
     pub seek_target_ms: u64,
     pub seek_guard_until: Option<Instant>,
     pub seekable: bool,
+    pub playback_mode: MediaPlaybackMode,
+    pub playback_mode_supported: bool,
 }
 
 impl Default for MediaInfo {
@@ -73,6 +103,8 @@ impl Default for MediaInfo {
             seek_target_ms: 0,
             seek_guard_until: None,
             seekable: true,
+            playback_mode: MediaPlaybackMode::default(),
+            playback_mode_supported: false,
         }
     }
 }
@@ -172,6 +204,7 @@ pub(super) enum PlaybackCommand {
     Toggle,
     Next,
     Prev,
+    SetPlaybackMode(MediaPlaybackMode),
 }
 
 pub struct SmtcListener {
@@ -360,6 +393,30 @@ impl SmtcListener {
         if self.playback_tx.send(PlaybackCommand::Prev).is_ok() {
             self.wake_worker();
         }
+    }
+
+    pub fn request_playback_mode(&self, mode: MediaPlaybackMode) {
+        if self
+            .playback_tx
+            .send(PlaybackCommand::SetPlaybackMode(mode))
+            .is_err()
+        {
+            return;
+        }
+        // Reflect the click at once; the worker replaces this with the player's actual mode
+        // when the player confirms or the next poll reads its state.
+        let changed = self.info_tx.send_if_modified(|info| {
+            if info.title.is_empty() || !info.playback_mode_supported || info.playback_mode == mode
+            {
+                return false;
+            }
+            info.playback_mode = mode;
+            true
+        });
+        if changed {
+            crate::platform::wake();
+        }
+        self.wake_worker();
     }
 }
 

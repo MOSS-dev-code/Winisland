@@ -37,6 +37,17 @@ impl App {
         !self.is_hidden() && (is_dynamic || self.expanded) && self.effect_refresh.due_now()
     }
 
+    pub(super) fn update_pet_activity(&self) {
+        let media_playing = self.media_active() && self.current_media_info().is_playing;
+        let energy = if media_playing {
+            let spectrum = &self.current_media_info().spectrum;
+            spectrum.iter().sum::<f32>() / spectrum.len() as f32
+        } else {
+            0.0
+        };
+        crate::ui::widget::expanded::pet::observe(media_playing, energy);
+    }
+
     pub(super) fn schedule_next_frame(
         &mut self,
         window: &WindowRef,
@@ -64,6 +75,7 @@ impl App {
             || self.is_right_dragging;
         let alert_visible = self.compact_overlay.is_alert_visible();
         let resource_usage_active = !alert_visible && self.resource_usage_animating();
+        let pet_active = !alert_visible && self.pet_animating();
         let compact_components_visible = self.expanded || !self.components_hidden;
         let playback_active = !alert_visible
             && !self.is_hidden()
@@ -83,7 +95,7 @@ impl App {
                 .secondary_indicator
                 .is_some_and(|indicator| !indicator.progress.paused);
         self.memory.set_activity(MemoryActivity {
-            animating: transition_active,
+            animating: transition_active || pet_active,
             interacting: self.input_pressed()
                 || self.right_press_cursor.is_some()
                 || self.plugin_ui.pressed_buttons != 0
@@ -94,7 +106,8 @@ impl App {
             || playback_active
             || dynamic_effect_active
             || interactive_active
-            || resource_usage_active;
+            || resource_usage_active
+            || pet_active;
         let frame_interval = if transition_active {
             self.display_frame_interval
         } else if self.precise_frame_pacing {
@@ -143,6 +156,21 @@ impl App {
                     &self.config.compact_resource_metrics,
                 )
             }
+    }
+
+    fn pet_animating(&self) -> bool {
+        use winisland_core::config::WidgetKind;
+
+        if self.is_hidden() || self.compact_overlay.is_visible() {
+            return false;
+        }
+        self.expanded
+            && self.page_visible(ExpandedPage::Widgets)
+            && self
+                .config
+                .widget_layout
+                .iter()
+                .any(|slot| slot.widget == Some(WidgetKind::Pet))
     }
 }
 

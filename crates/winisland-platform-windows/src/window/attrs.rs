@@ -53,6 +53,7 @@ pub(super) fn settings_attributes(
         .with_decorations(false)
         .with_transparent(true)
         .with_no_redirection_bitmap(true)
+        .with_visible(spec.visible_on_create)
         .with_window_icon(get_app_icon());
     if let Some(monitor) = monitor {
         let origin = monitor.position();

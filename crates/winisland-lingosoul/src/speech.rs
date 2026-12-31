@@ -23,6 +23,13 @@ pub const VAD_MODEL: &str = "silero_vad.onnx";
 
 /// Waiting this long for the first word after the wake word cancels the request.
 const START_TIMEOUT: Duration = Duration::from_secs(4);
+/// After speech was heard, listening ends once the shared VAD has been silent
+/// for this long. Every spoken-input entry (wake follow-up, microphone button,
+/// reply follow-up and voiceprint enrollment) listens through `Ear::feed`, so
+/// they all share this endpoint. The waits passed to `follow_up` and
+/// `start_enrollment` still bound how long an idle session waits for the first
+/// word.
+const ENDPOINT_SILENCE: f32 = 1.5;
 const MAX_UTTERANCE: Duration = Duration::from_secs(15);
 /// A speech segment that never ends still releases the keyword spotter after
 /// this long, matching the VAD's own maximum speech duration.
@@ -182,7 +189,7 @@ fn vad(models: &Path) -> Result<VoiceActivityDetector, String> {
     let mut config = VadModelConfig::default();
     config.silero_vad.model = path(models, VAD_MODEL);
     config.silero_vad.threshold = 0.5;
-    config.silero_vad.min_silence_duration = 0.6;
+    config.silero_vad.min_silence_duration = ENDPOINT_SILENCE;
     config.silero_vad.min_speech_duration = 0.2;
     config.silero_vad.max_speech_duration = MAX_UTTERANCE.as_secs_f32();
     config.silero_vad.window_size = 512;
@@ -191,6 +198,63 @@ fn vad(models: &Path) -> Result<VoiceActivityDetector, String> {
     config.provider = Some("cpu".into());
     VoiceActivityDetector::create(&config, 30.0)
         .ok_or_else(|| "Cannot load the voice-activity model".into())
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+/// Prepares a 16 kHz utterance for recognition. The VAD's normal endpoint
+/// already ends at the last speech window; this additionally drops trailing
+/// dead air when listening stops by flush or a time limit, keeping 150 ms
+/// after the last active 20 ms frame so quiet word endings survive. It then
+/// moves the recording towards a fixed speech level and caps the peak for
+/// headroom, which keeps quiet or hot microphones closer to the range the
+/// recognizer was trained on. Voiceprint enrollment and verification keep the
+/// raw audio.
+fn conditioned_for_recognition(samples: &[f32]) -> Vec<f32> {
+    const FRAME: usize = SAMPLE_RATE as usize / 50;
+    const MARGIN: usize = SAMPLE_RATE as usize * 150 / 1000;
+    // Frames below this fraction of the loudest frame are dead air, not speech.
+    const ACTIVE_RATIO: f32 = 0.01;
+    // -20 dBFS RMS. The gain limit keeps quiet microphones from being boosted
+    // so far that their noise floor becomes prominent; the peak ceiling keeps
+    // the output below full scale.
+    const TARGET_RMS: f32 = 0.1;
+    const PEAK_CEILING: f32 = 0.95;
+    const MAX_GAIN: f32 = 4.0;
+
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let frames = samples.as_chunks::<FRAME>().0;
+    let loudest = frames
+        .iter()
+        .map(|frame| rms(frame))
+        .fold(0.0_f32, f32::max);
+    let threshold = loudest * ACTIVE_RATIO;
+    let end = frames
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, frame)| {
+            (threshold > 0.0 && rms(frame) > threshold).then_some((index + 1) * FRAME + MARGIN)
+        })
+        .map_or(samples.len(), |end| end.min(samples.len()));
+    let trimmed = &samples[..end];
+    let level = rms(trimmed);
+    let peak = trimmed
+        .iter()
+        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    if level <= 0.0 || peak <= 0.0 {
+        return trimmed.to_vec();
+    }
+    let gain = (TARGET_RMS / level).min(PEAK_CEILING / peak).min(MAX_GAIN);
+    if (gain - 1.0).abs() < 0.01 {
+        trimmed.to_vec()
+    } else {
+        trimmed.iter().map(|sample| sample * gain).collect()
+    }
 }
 
 pub enum Event {
@@ -361,6 +425,9 @@ impl Ear {
                     self.vad.pop();
                 }
                 let speaking = self.vad.detected();
+                // The VAD stays "speaking" through its trailing-silence window,
+                // so speech is only finished after ENDPOINT_SILENCE of detected
+                // silence.
                 let done = (heard && !speaking && !self.speech.is_empty())
                     || (!heard && since.elapsed() > wait)
                     || since.elapsed() > wait + MAX_UTTERANCE;
@@ -642,8 +709,9 @@ impl Ear {
     /// use. A model failure is returned to the caller so it can be reported.
     pub fn transcribe(&mut self, samples: &[f32]) -> Result<String, String> {
         let recognizer = self.asr_model()?;
+        let audio = conditioned_for_recognition(samples);
         let stream = recognizer.create_stream();
-        stream.accept_waveform(SAMPLE_RATE, samples);
+        stream.accept_waveform(SAMPLE_RATE, &audio);
         recognizer.decode(&stream);
         Ok(stream
             .get_result()

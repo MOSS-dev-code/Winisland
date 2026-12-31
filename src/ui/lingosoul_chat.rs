@@ -2,12 +2,15 @@
 use std::cell::LazyCell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use winisland_core::assistant::{AttachmentKind, ChatAttachment, MAX_CHAT_ATTACHMENTS};
+use winisland_core::assistant::{
+    AssistantMode, AttachmentKind, ChatAttachment, MAX_CHAT_ATTACHMENTS,
+};
 use winisland_core::i18n::{tr, tr_args};
 use winisland_render::text::{DrawTextCachedParams, FontManager};
 
 use winisland_render::{
-    FontStyle, FontWeight, Image, ImageOptions, Painter, Point, Radius, Rect, Rgba, Sampling, Vec2,
+    FontStyle, FontWeight, Image, ImageOptions, Painter, PathBuilder, Point, Radius, Rect, Rgba,
+    Sampling, StrokeCap, StrokeJoin, Vec2,
 };
 
 use crate::core::assistant::ChatMessage;
@@ -47,7 +50,25 @@ const FIELD_BORDER: Rgba = Rgba::from_rgba(176, 182, 192, 125);
 const FIELD_BORDER_FOCUSED: Rgba = Rgba::from_rgba(224, 229, 236, 215);
 const BUTTON: Rgba = Rgba::WHITE.with_alpha(26);
 const LISTENING: Rgba = Rgba::from_rgb(255, 69, 58);
+const MODE_CHAT: Rgba = Rgba::from_rgb(35, 150, 119);
+const MODE_WORK: Rgba = Rgba::from_rgb(76, 116, 232);
+const MODE_MENU_BG: Rgba = Rgba::from_rgba(12, 14, 19, 248);
+const MODE_MENU_BORDER: Rgba = Rgba::from_rgba(190, 196, 206, 155);
 const MIC_GAP: f32 = 4.0;
+const MODE_W: f32 = 48.0;
+const MODE_ICON_GAP: f32 = 3.0;
+const MODE_ICON_W: f32 = 12.0;
+const MODE_ICON_H: f32 = 5.0;
+const MODE_ICON_STROKE: f32 = 1.5;
+const MODE_ICON_ALPHA: f32 = 0.68;
+const MODE_MENU_MIN_W: f32 = 96.0;
+const MODE_MENU_GAP: f32 = 6.0;
+const MODE_MENU_PAD: f32 = 4.0;
+const MODE_MENU_ITEM_H: f32 = 30.0;
+const MODE_MENU_ITEM_GAP: f32 = 2.0;
+const MODE_MENU_ITEM_PAD: f32 = 12.0;
+const MODE_MENU_RADIUS: f32 = 12.0;
+const MODE_MENU_ITEM_RADIUS: f32 = 8.0;
 const ATTACH_PAD: f32 = 8.0;
 const ATTACH_HEADER_H: f32 = 18.0;
 const ATTACH_CHIP_H: f32 = 22.0;
@@ -99,9 +120,34 @@ pub(crate) enum ChatHit {
     Input,
     Mic,
     Attach,
+    Mode,
+    ModeOption(AssistantMode),
+    DismissMode,
     RemoveAttachment(usize),
     ClearAttachments,
     Panel,
+}
+
+#[derive(Clone, Copy)]
+struct ModeMenu {
+    rect: Rect,
+    chat: Rect,
+    work: Rect,
+}
+
+impl ModeMenu {
+    fn option(self, mode: AssistantMode) -> Rect {
+        match mode {
+            AssistantMode::Chat => self.chat,
+            AssistantMode::Work => self.work,
+        }
+    }
+
+    fn mode_at(self, point: Point) -> Option<AssistantMode> {
+        [AssistantMode::Chat, AssistantMode::Work]
+            .into_iter()
+            .find(|mode| self.option(*mode).contains(point))
+    }
 }
 
 struct AttachList {
@@ -118,6 +164,8 @@ struct Layout {
     input: Rect,
     mic: Option<Rect>,
     attach: Rect,
+    mode: Rect,
+    mode_menu: ModeMenu,
     attach_list: Option<AttachList>,
     close: Rect,
     clear: Rect,
@@ -151,6 +199,25 @@ fn layout(width: f32, height: f32, voice: bool, attachments: &[ChatAttachment]) 
         button_size,
         button_size,
     );
+    let mode = Rect::from_xywh(attach.right + MIC_GAP, attach.top, MODE_W, button_size);
+    let menu_w = MODE_MENU_MIN_W.max(MODE_W);
+    let menu_h = MODE_MENU_PAD * 2.0 + MODE_MENU_ITEM_H * 2.0 + MODE_MENU_ITEM_GAP;
+    let menu_left = mode.left.max(PAD).min((width - PAD - menu_w).max(PAD));
+    let menu_top = (mode.top - MODE_MENU_GAP - menu_h).max(PAD);
+    let menu_rect = Rect::from_xywh(menu_left, menu_top, menu_w, menu_h);
+    let item_left = menu_rect.left + MODE_MENU_PAD;
+    let item_w = menu_w - MODE_MENU_PAD * 2.0;
+    let chat_y = menu_rect.top + MODE_MENU_PAD;
+    let mode_menu = ModeMenu {
+        rect: menu_rect,
+        chat: Rect::from_xywh(item_left, chat_y, item_w, MODE_MENU_ITEM_H),
+        work: Rect::from_xywh(
+            item_left,
+            chat_y + MODE_MENU_ITEM_H + MODE_MENU_ITEM_GAP,
+            item_w,
+            MODE_MENU_ITEM_H,
+        ),
+    };
     let mic = voice.then(|| {
         Rect::from_xywh(
             input.right - MIC_GAP - button_size,
@@ -223,6 +290,8 @@ fn layout(width: f32, height: f32, voice: bool, attachments: &[ChatAttachment]) 
         input,
         mic,
         attach,
+        mode,
+        mode_menu,
         attach_list,
         close,
         clear,
@@ -260,6 +329,8 @@ pub(crate) struct ChatPanel {
     pub(crate) connected: bool,
     /// The assistant has a microphone, so the field offers voice input.
     pub(crate) voice: bool,
+    pub(crate) mode: AssistantMode,
+    pub(crate) mode_menu_open: bool,
     pub(crate) listening: bool,
     pub(crate) level: f32,
     area_height: f32,
@@ -382,47 +453,26 @@ impl ChatPanel {
         self.attachments.clear();
     }
 
-    pub(crate) fn insert(&mut self, text: &str) {
-        let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        self.input.insert_str(self.caret, &text);
-        self.caret += text.len();
+    /// Mirrors the native edit control's text, caret and IME preedit into the drawn field.
+    pub(crate) fn sync_native(&mut self, text: &str, caret: usize, preedit: &str) {
+        if self.input != text {
+            self.input.clear();
+            self.input.push_str(text);
+        }
+        self.caret = caret.min(self.input.len());
+        self.preedit.clear();
+        self.preedit.push_str(preedit);
+    }
+
+    pub(crate) fn restore_text(&mut self, text: &str) {
+        self.input.clear();
+        self.input.push_str(text);
+        self.caret = self.input.len();
         self.preedit.clear();
     }
 
-    pub(crate) fn set_preedit(&mut self, text: &str) {
-        self.preedit = text.to_owned();
-    }
-
-    pub(crate) fn backspace(&mut self) {
-        if let Some((index, _)) = self.input[..self.caret].char_indices().next_back() {
-            self.input.replace_range(index..self.caret, "");
-            self.caret = index;
-        }
-    }
-
-    pub(crate) fn delete(&mut self) {
-        if let Some(c) = self.input[self.caret..].chars().next() {
-            self.input
-                .replace_range(self.caret..self.caret + c.len_utf8(), "");
-        }
-    }
-
-    pub(crate) fn move_caret(&mut self, forward: bool) {
-        self.caret = if forward {
-            self.input[self.caret..]
-                .chars()
-                .next()
-                .map_or(self.caret, |c| self.caret + c.len_utf8())
-        } else {
-            self.input[..self.caret]
-                .char_indices()
-                .next_back()
-                .map_or(0, |(index, _)| index)
-        };
-    }
-
-    pub(crate) fn caret_to(&mut self, end: bool) {
-        self.caret = if end { self.input.len() } else { 0 };
+    pub(crate) fn restore_attachments(&mut self, attachments: Vec<ChatAttachment>) {
+        self.attachments = attachments;
     }
 
     /// Takes the typed message for sending.
@@ -450,6 +500,15 @@ impl ChatPanel {
             &self.attachments,
         );
         let point = Point::new(x / scale, y / scale);
+        if self.mode_menu_open {
+            if let Some(mode) = layout.mode_menu.mode_at(point) {
+                return ChatHit::ModeOption(mode);
+            }
+            if layout.mode.contains(point) {
+                return ChatHit::Mode;
+            }
+            return ChatHit::DismissMode;
+        }
         let list = layout.attach_list.as_ref();
         if layout.close.contains(point) {
             ChatHit::Close
@@ -465,6 +524,8 @@ impl ChatPanel {
             ChatHit::Mic
         } else if layout.attach.contains(point) {
             ChatHit::Attach
+        } else if layout.mode.contains(point) {
+            ChatHit::Mode
         } else if layout.input.contains(point) {
             ChatHit::Input
         } else {
@@ -472,20 +533,24 @@ impl ChatPanel {
         }
     }
 
-    /// The text field in physical pixels relative to the panel, for placing the IME window.
+    /// The editable text area in physical pixels relative to the panel, for the native editor.
     pub(crate) fn input_rect(&self, width: f32, height: f32, scale: f32) -> Rect {
-        let input = layout(
+        let layout = layout(
             width / scale,
             height / scale,
             self.voice || self.thinking,
             &self.attachments,
-        )
-        .input;
+        );
+        let input = layout.input;
+        let left = layout.mode.right + 6.0;
+        let right = layout.mic.map_or(input.right, |mic| mic.left - 4.0) - 10.0;
         Rect::from_xywh(
-            input.left * scale,
-            input.top * scale,
-            input.width() * scale,
-            input.height() * scale,
+            left * scale,
+            // The EDIT control top-aligns its default font. This inset puts its IME
+            // composition overlay on the same text line as the drawn committed text.
+            (input.top + 14.0) * scale,
+            (right - left).max(1.0) * scale,
+            (input.height() - 16.0).max(1.0) * scale,
         )
     }
 
@@ -761,12 +826,13 @@ impl ChatPanel {
                 FIELD_BORDER
             }),
         );
-        let text_x = layout.attach.right + 6.0;
+        let text_x = layout.mode.right + 6.0;
         let field_w = layout.mic.map_or(input.right, |mic| mic.left - 4.0) - text_x - 10.0;
         if let Some(mic) = layout.mic {
             self.draw_mic(painter, mic, alpha, time);
         }
         self.draw_attach(painter, layout.attach, alpha);
+        self.draw_mode(painter, layout.mode, alpha);
         let baseline = input.top + input.height() * 0.5 + TEXT_SIZE * 0.36;
         let field = painter.save();
         painter.clip_rect(Rect::from_xywh(
@@ -811,24 +877,10 @@ impl ChatPanel {
                 fade(TEXT),
             );
             x += measure(before);
-            if !self.preedit.is_empty() {
-                draw_text(
-                    painter,
-                    &self.preedit,
-                    x,
-                    baseline,
-                    TEXT_SIZE,
-                    FontWeight::REGULAR,
-                    fade(TEXT),
-                );
-                let width = measure(&self.preedit);
-                painter.fill_rect(
-                    Rect::from_xywh(x, baseline + 3.0, width, 1.0),
-                    fade(SECONDARY),
-                );
-                x += width;
-            }
-            if self.focused {
+            // The native editor's IME paints its own composition overlay at the caret. Reserve
+            // its width for following text, but do not draw a second copy underneath it.
+            x += measure(&self.preedit);
+            if self.focused && self.preedit.is_empty() {
                 draw_caret(painter, x, baseline, fade(TEXT));
             }
             draw_text(
@@ -842,6 +894,9 @@ impl ChatPanel {
             );
         }
         painter.restore_to(field);
+        if self.mode_menu_open {
+            self.draw_mode_menu(painter, layout.mode_menu, alpha);
+        }
         painter.restore_to(base);
     }
 }
@@ -938,6 +993,95 @@ impl ChatPanel {
         });
     }
 
+    /// The mode trigger uses the same neutral material as the attachment button.
+    /// Its rounded vector chevron flips vertically when the Chat/Work menu opens.
+    fn draw_mode(&self, painter: Painter<'_>, rect: Rect, alpha: f32) {
+        painter.fill_round_rect(
+            rect,
+            Radius::uniform(rect.height() / 2.0),
+            BUTTON.with_alpha_f(f32::from(BUTTON.a()) / 255.0 * alpha),
+        );
+        let label = tr("lingosoul_chat_mode");
+        let label_w =
+            FontManager::global().measure_text_cached(&label, BUTTON_SIZE, FontWeight::SEMIBOLD);
+        let content_w = label_w + MODE_ICON_GAP + MODE_ICON_W;
+        let left = rect.left + (rect.width() - content_w) * 0.5;
+        let center_y = rect.top + rect.height() * 0.5;
+        let ink = TEXT.with_alpha_f(f32::from(TEXT.a()) / 255.0 * alpha);
+        draw_text(
+            painter,
+            &label,
+            left,
+            center_y + BUTTON_SIZE * 0.36,
+            BUTTON_SIZE,
+            FontWeight::SEMIBOLD,
+            ink,
+        );
+        let center = Point::new(left + label_w + MODE_ICON_GAP + MODE_ICON_W * 0.5, center_y);
+        // The chevron points up while closed and down while open; both arms share
+        // the same length and stroke so the icon stays symmetric at either angle.
+        let direction = if self.mode_menu_open { 1.0 } else { -1.0 };
+        let half_h = MODE_ICON_H * 0.5;
+        let mut chevron = PathBuilder::new();
+        chevron
+            .move_to(Point::new(
+                center.x - MODE_ICON_W * 0.5,
+                center.y - direction * half_h,
+            ))
+            .line_to(Point::new(center.x, center.y + direction * half_h))
+            .line_to(Point::new(
+                center.x + MODE_ICON_W * 0.5,
+                center.y - direction * half_h,
+            ));
+        painter.stroke_path(
+            &chevron.detach(),
+            MODE_ICON_STROKE,
+            ink.with_alpha_f(MODE_ICON_ALPHA),
+            StrokeCap::Round,
+            StrokeJoin::Round,
+        );
+    }
+
+    /// The two explicit modes open above the input so neither choice is hidden.
+    fn draw_mode_menu(&self, painter: Painter<'_>, menu: ModeMenu, alpha: f32) {
+        let fade = |color: Rgba| color.with_alpha_f(f32::from(color.a()) / 255.0 * alpha);
+        painter.fill_round_rect(
+            menu.rect,
+            Radius::uniform(MODE_MENU_RADIUS),
+            fade(MODE_MENU_BG),
+        );
+        painter.stroke_round_rect(
+            menu.rect,
+            Radius::uniform(MODE_MENU_RADIUS),
+            1.0,
+            fade(MODE_MENU_BORDER),
+        );
+        for mode in [AssistantMode::Chat, AssistantMode::Work] {
+            let rect = menu.option(mode);
+            let active = mode == self.mode;
+            if active {
+                let accent = match mode {
+                    AssistantMode::Chat => MODE_CHAT,
+                    AssistantMode::Work => MODE_WORK,
+                };
+                painter.fill_round_rect(rect, Radius::uniform(MODE_MENU_ITEM_RADIUS), fade(accent));
+            }
+            draw_text(
+                painter,
+                mode.label(),
+                rect.left + MODE_MENU_ITEM_PAD,
+                rect.top + rect.height() * 0.5 + BUTTON_SIZE * 0.36,
+                BUTTON_SIZE,
+                if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                },
+                fade(if active { TEXT } else { SECONDARY }),
+            );
+        }
+    }
+
     /// The selected attachments above the input: count, names and remove controls.
     fn draw_attachments(&self, painter: Painter<'_>, list: &AttachList, alpha: f32) {
         let fade = |color: Rgba| color.with_alpha_f(f32::from(color.a()) / 255.0 * alpha);
@@ -981,7 +1125,7 @@ impl ChatPanel {
         for ((rect, _), attachment) in list.chips.iter().zip(self.attachments.iter()) {
             painter.fill_round_rect(*rect, Radius::uniform(rect.height() / 2.0), fade(BUTTON));
             let name_w = (rect.width() - ATTACH_REMOVE_W - 16.0).max(0.0);
-            let name = fit_text(&attachment.name, name_w, ATTACH_TEXT);
+            let name = super::fit_text(&attachment.name, name_w, ATTACH_TEXT, FontWeight::REGULAR);
             let baseline = rect.top + rect.height() * 0.5 + ATTACH_TEXT * 0.36;
             draw_text(
                 painter,
@@ -1005,25 +1149,6 @@ impl ChatPanel {
             );
         }
     }
-}
-
-fn fit_text(text: &str, max_width: f32, size: f32) -> String {
-    let font = FontManager::global();
-    if font.measure_text_cached(text, size, FontWeight::REGULAR) <= max_width {
-        return text.to_owned();
-    }
-    let mut fitted = String::new();
-    for character in text.chars() {
-        let mut candidate = fitted.clone();
-        candidate.push(character);
-        candidate.push('…');
-        if font.measure_text_cached(&candidate, size, FontWeight::REGULAR) > max_width {
-            break;
-        }
-        fitted.push(character);
-    }
-    fitted.push('…');
-    fitted
 }
 
 fn attachment_kind(path: &Path) -> AttachmentKind {

@@ -397,6 +397,7 @@ impl GuideApp {
                 logical_size: LogicalWindowSize::new(f64::from(WIN_W), f64::from(WIN_H)),
                 monitor: monitor.as_ref().map(MonitorRef::id),
                 resizable: false,
+                visible_on_create: true,
             })
             .map_err(|error| error.to_string())?;
         self.window = Some(WindowRef(id));

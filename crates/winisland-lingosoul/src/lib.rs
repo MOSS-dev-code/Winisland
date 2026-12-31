@@ -17,13 +17,15 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use winisland_core::assistant::{
-    AssistantCommand, AssistantSnapshot, ChatMessage, ModelState, VoiceprintStatus,
+    AssistantCommand, AssistantProgress, AssistantSnapshot, ChatMessage, ModelState,
+    VoiceprintStatus,
 };
 
 pub use config::{
     AgentSettings, ApiFormat, AssistantSettings, LlmSettings, Settings, VoiceprintSettings,
 };
 pub use runtime::Assistant;
+pub use winisland_core::assistant::AssistantMode;
 
 /// Internal command-line switch used to run document extraction in a separate process, so a
 /// malformed PDF cannot take down the assistant with it.
@@ -66,6 +68,10 @@ pub enum Event {
     Command(AssistantCommand),
     History(Vec<ChatMessage>),
     VoiceAvailable(bool),
+    /// A panel microphone transcription waiting for the chat UI to submit it with its draft.
+    VoiceTranscript(String),
+    /// The live retrieval stage of a web-assisted answer.
+    Progress(AssistantProgress),
     Models(ModelState),
     Voiceprint(VoiceprintStatus),
     Error(String),

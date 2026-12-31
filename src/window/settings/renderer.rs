@@ -306,8 +306,10 @@ impl SettingsApp {
                 settings_color(theme.separator),
             );
         });
-        if let Err(error) = render_result {
-            log::error!("Settings rendering failed: {error}");
+        match render_result {
+            Ok(()) if !crate::platform::window().is_visible(win.id()) => self.bring_to_front(),
+            Ok(()) => {}
+            Err(error) => log::error!("Settings rendering failed: {error}"),
         }
     }
 

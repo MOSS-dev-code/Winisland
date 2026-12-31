@@ -721,12 +721,15 @@ fn scan_computer(agent: &AgentSettings) -> Vec<Entry> {
             push_root(&mut roots, &mut seen, path, &format!("{letter}:"), keywords);
         }
     }
-    if !agent.workspace.as_os_str().is_empty() {
+    for workspace in &agent.workspaces {
+        if workspace.as_os_str().is_empty() {
+            continue;
+        }
         push_root(
             &mut roots,
             &mut seen,
-            agent.workspace.clone(),
-            &format!("Workspace {}", agent.workspace.display()),
+            workspace.clone(),
+            &format!("Workspace {}", workspace.display()),
             strings(&["workspace", "工作目录", "项目", "computer", "电脑"]),
         );
     }

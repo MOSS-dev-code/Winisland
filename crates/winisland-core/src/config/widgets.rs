@@ -152,6 +152,7 @@ pub enum WidgetKind {
     Clock,
     Calendar,
     ResourceUsage,
+    Pet,
     Settings,
 }
 
@@ -161,6 +162,7 @@ impl WidgetKind {
             Self::Clock => (2, 1),
             Self::ResourceUsage => resource_widget_span(),
             Self::Calendar => (2, 2),
+            Self::Pet => (2, 1),
             Self::Settings => (1, 1),
         }
     }
@@ -436,6 +438,7 @@ where
         "clock" => Some(WidgetKind::Clock),
         "calendar" => Some(WidgetKind::Calendar),
         "resource_usage" => Some(WidgetKind::ResourceUsage),
+        "pet" => Some(WidgetKind::Pet),
         "settings" => Some(WidgetKind::Settings),
         _ => None,
     }))
@@ -458,10 +461,11 @@ where
 pub const WIDGET_GRID_COLS: usize = 6;
 pub const WIDGET_GRID_ROWS: usize = 3;
 pub const WIDGET_GRID_SLOTS: usize = WIDGET_GRID_COLS * WIDGET_GRID_ROWS;
-pub const AVAILABLE_WIDGETS: [WidgetKind; 3] = [
+pub const AVAILABLE_WIDGETS: [WidgetKind; 4] = [
     WidgetKind::Clock,
     WidgetKind::Calendar,
     WidgetKind::ResourceUsage,
+    WidgetKind::Pet,
 ];
 pub const AVAILABLE_COMPACT_WIDGETS: [CompactWidgetKind; 2] =
     [CompactWidgetKind::Time, CompactWidgetKind::ResourceUsage];

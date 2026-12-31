@@ -8,6 +8,21 @@ use crate::{
     SettingsSpec, Theme, WindowId, WindowPosition, WindowSize,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextInputAction {
+    Submit,
+    Dismiss,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextInputState {
+    pub text: String,
+    /// Caret offset in `text`, in bytes.
+    pub caret: usize,
+    pub preedit: String,
+    pub focused: bool,
+}
+
 /// Surface tag for a native Win32 window handle.
 pub const SURFACE_TAG_WIN32_HWND: u32 = 1;
 
@@ -98,6 +113,8 @@ pub trait WindowSystem {
     fn begin_drag(&self, id: WindowId);
     /// Changes minimization; a missing window is ignored.
     fn set_minimized(&self, id: WindowId, minimized: bool);
+    /// Raises the window, restores it when minimized and gives it foreground focus.
+    fn bring_to_front(&self, id: WindowId) -> bool;
     /// Changes maximization; a missing window is ignored.
     fn set_maximized(&self, id: WindowId, maximized: bool);
     /// Reports maximization, or false if the window is missing.
@@ -119,9 +136,17 @@ pub trait WindowSystem {
     /// Sets the cursor icon; a missing window is ignored.
     fn set_cursor(&self, id: WindowId, cursor: CursorKind);
     fn set_plugin_input(&self, id: WindowId, capture: bool, keyboard: bool);
-    /// Enables IME text entry with candidates placed at `area` in client physical pixels, or
-    /// disables it with `None`; a missing window is ignored.
+    /// Enables text entry with its caret at `area` in client physical pixels, or disables it
+    /// with `None`; a missing window is ignored.
     fn set_text_input(&self, id: WindowId, area: Option<crate::Rect>);
+    /// Moves the focused text-entry area without changing which window owns keyboard focus.
+    fn update_text_input_area(&self, id: WindowId, area: crate::Rect);
+    /// Returns the editable text, caret, active IME composition and focus state.
+    fn text_input_state(&self, id: WindowId) -> Option<TextInputState>;
+    /// Takes the pending Enter or Escape action from the text input.
+    fn take_text_input_action(&self, id: WindowId) -> Option<TextInputAction>;
+    /// Replaces the editable text and places the caret at its end.
+    fn set_text_input_text(&self, id: WindowId, text: &str);
     /// Applies the titlebar theme; unsupported or missing windows are ignored.
     fn set_titlebar_theme(&self, id: WindowId, is_light: bool);
     /// Starts composition backdrop for a live overlay; unavailable support returns an error.

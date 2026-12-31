@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use winisland_core::i18n::tr;
-use winisland_platform::{AudioOutputDevice, AudioOutputKind};
+use winisland_platform::{AudioOutputDevice, AudioOutputKind, MediaPlaybackMode};
 use winisland_render::text::{DrawTextCachedParams, FontManager};
 use winisland_render::{
-    FontWeight, Image, ImageOptions, Painter, Point, Radius, Rect, Rgba, Sampling, Vec2,
+    FontWeight, Image, ImageOptions, Painter, PathBuilder, Point, Radius, Rect, Rgba, Sampling,
+    StrokeCap, StrokeJoin, Vec2,
 };
 
 use super::{
@@ -270,7 +271,8 @@ fn hit_rect(center: Point, scale: f32) -> Rect {
     Rect::from_xywh(center.x - size / 2.0, center.y - size / 2.0, size, size)
 }
 
-pub fn output_button_rect(ox: f32, oy: f32, w: f32, scale: f32) -> Rect {
+/// Left side control: playback mode normally, audio output while the volume panel is open.
+pub fn left_button_rect(ox: f32, oy: f32, w: f32, scale: f32) -> Rect {
     hit_rect(side_center(ox, oy, w, scale, -1.0), scale)
 }
 
@@ -585,6 +587,8 @@ pub(super) struct SideButtonsParams<'a> {
     pub(super) scale: f32,
     pub(super) alpha: u8,
     pub(super) text_color: Rgba,
+    pub(super) playback_mode: MediaPlaybackMode,
+    pub(super) playback_mode_supported: bool,
 }
 
 pub(super) fn draw_side_buttons(params: SideButtonsParams<'_>) {
@@ -596,6 +600,8 @@ pub(super) fn draw_side_buttons(params: SideButtonsParams<'_>) {
         scale,
         alpha,
         text_color,
+        playback_mode,
+        playback_mode_supported,
     } = params;
     let (panel, pointer, output, volume) = STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -617,17 +623,34 @@ pub(super) fn draw_side_buttons(params: SideButtonsParams<'_>) {
         }
     };
     let height = SIDE_ICON_HEIGHT * scale;
-    let output_center = side_center(ox, oy, w, scale, -1.0);
-    draw_glyph(
-        painter,
-        output,
-        output_center,
-        height,
-        text_color.with_alpha(scaled(
-            alpha,
-            emphasis(output_center, panel == AudioPanel::Outputs),
-        )),
-    );
+    let left_center = side_center(ox, oy, w, scale, -1.0);
+    if panel == AudioPanel::None {
+        draw_playback_mode_glyph(
+            painter,
+            playback_mode,
+            left_center,
+            height,
+            text_color.with_alpha(scaled(
+                alpha,
+                if playback_mode_supported {
+                    emphasis(left_center, false)
+                } else {
+                    SIDE_ICON_ALPHA * 0.5
+                },
+            )),
+        );
+    } else {
+        draw_glyph(
+            painter,
+            output,
+            left_center,
+            height,
+            text_color.with_alpha(scaled(
+                alpha,
+                emphasis(left_center, panel == AudioPanel::Outputs),
+            )),
+        );
+    }
     let volume_center = side_center(ox, oy, w, scale, 1.0);
     let volume_alpha = scaled(alpha, emphasis(volume_center, panel == AudioPanel::Volume));
     let (current, previous, progress) = volume;
@@ -656,6 +679,103 @@ pub(super) fn draw_side_buttons(params: SideButtonsParams<'_>) {
         height,
         zoom,
         text_color.with_alpha(scaled(volume_alpha, fade)),
+    );
+}
+
+fn draw_playback_mode_glyph(
+    painter: Painter<'_>,
+    mode: MediaPlaybackMode,
+    center: Point,
+    height: f32,
+    color: Rgba,
+) {
+    let unit = height / 21.0;
+    let point = |x: f32, y: f32| Point::new(center.x + x * unit, center.y + y * unit);
+    let stroke_width = 1.6 * unit;
+    let mut path = PathBuilder::new();
+    let shaft_y = 3.7;
+    let tail_x = -7.25;
+    let tip_x = 7.35;
+    let barb_x = 2.6;
+    let barb_y = 7.9;
+    match mode {
+        MediaPlaybackMode::ListLoop => {
+            path.move_to(point(barb_x, -barb_y))
+                .line_to(point(tip_x, -shaft_y))
+                .line_to(point(tail_x, -shaft_y))
+                .move_to(point(barb_x, barb_y))
+                .line_to(point(tip_x, shaft_y))
+                .line_to(point(tail_x, shaft_y));
+        }
+        MediaPlaybackMode::Shuffle => {
+            path.move_to(point(barb_x, -barb_y))
+                .line_to(point(tip_x, -shaft_y))
+                .line_to(point(0.6, -shaft_y))
+                .line_to(point(-3.35, shaft_y))
+                .line_to(point(tail_x, shaft_y))
+                .move_to(point(tail_x, -shaft_y))
+                .line_to(point(-3.35, -shaft_y))
+                .move_to(point(0.75, shaft_y))
+                .line_to(point(tip_x, shaft_y))
+                .line_to(point(barb_x, barb_y));
+        }
+        MediaPlaybackMode::SingleLoop => {
+            let rx = 8.84;
+            let ry = 7.16;
+            let cy = 1.04;
+            let start = (-119.0_f32).to_radians();
+            let end = (-398.0_f32).to_radians();
+            let shaft_y = cy + ry * start.sin();
+            let join_x = rx * start.cos();
+            path.move_to(point(-0.4, -8.4))
+                .line_to(point(2.96, shaft_y))
+                .line_to(point(join_x, shaft_y));
+            let sweep = end - start;
+            let segments = (sweep.abs() / std::f32::consts::FRAC_PI_2).ceil() as usize;
+            let delta = sweep / segments as f32;
+            let handle = 4.0 / 3.0 * (delta / 4.0).tan();
+            let mut angle = start;
+            for _ in 0..segments {
+                let next = angle + delta;
+                let (sin, cos) = angle.sin_cos();
+                let (next_sin, next_cos) = next.sin_cos();
+                let first = point(rx * (cos - handle * sin), cy + ry * (sin + handle * cos));
+                let second = point(
+                    rx * (next_cos + handle * next_sin),
+                    cy + ry * (next_sin - handle * next_cos),
+                );
+                let destination = point(rx * next_cos, cy + ry * next_sin);
+                path.cubic_to(first, second, destination);
+                angle = next;
+            }
+            painter.stroke_path(
+                &path.detach(),
+                stroke_width,
+                color,
+                StrokeCap::Round,
+                StrokeJoin::Round,
+            );
+            let mut numeral = PathBuilder::new();
+            numeral
+                .move_to(point(-1.76, 0.2))
+                .line_to(point(0.04, -0.64))
+                .line_to(point(0.04, 4.24));
+            painter.stroke_path(
+                &numeral.detach(),
+                stroke_width,
+                color,
+                StrokeCap::Round,
+                StrokeJoin::Round,
+            );
+            return;
+        }
+    }
+    painter.stroke_path(
+        &path.detach(),
+        stroke_width,
+        color,
+        StrokeCap::Round,
+        StrokeJoin::Round,
     );
 }
 

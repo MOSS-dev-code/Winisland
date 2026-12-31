@@ -52,15 +52,6 @@ impl AgentTools {
         &self.settings
     }
 
-    pub fn reset(&self) -> Result<(), String> {
-        self.files
-            .lock()
-            .map_err(|_| "File tools are unavailable".to_owned())?
-            .pending
-            .clear();
-        Ok(())
-    }
-
     pub fn available(&self, name: &str) -> bool {
         self.settings.enabled
             && match name {
@@ -111,15 +102,29 @@ fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("Missing text field: {name}"))
 }
 
-fn workspace(settings: &AgentSettings) -> Result<PathBuf, String> {
-    if settings.workspace.as_os_str().is_empty() {
-        return Err("Choose an agent working directory in 550W·MOSS settings first".into());
+fn workspace_roots(settings: &AgentSettings) -> Result<Vec<PathBuf>, String> {
+    let roots: Vec<_> = settings
+        .workspaces
+        .iter()
+        .filter(|path| !path.as_os_str().is_empty())
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .filter(|path| path.is_dir())
+        .collect();
+    if roots.is_empty() {
+        return Err(
+            "Choose at least one agent working directory in 550W·MOSS settings first".into(),
+        );
     }
-    let path = std::fs::canonicalize(&settings.workspace).map_err(|error| error.to_string())?;
-    if !path.is_dir() {
-        return Err("The agent working directory is not a directory".into());
-    }
-    Ok(path)
+    Ok(roots)
+}
+
+fn default_workspace(settings: &AgentSettings) -> Result<PathBuf, String> {
+    workspace_roots(settings)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            "Choose at least one agent working directory in 550W·MOSS settings first".into()
+        })
 }
 
 fn requested_path(settings: &AgentSettings, value: &str) -> Result<PathBuf, String> {
@@ -140,7 +145,7 @@ fn requested_path(settings: &AgentSettings, value: &str) -> Result<PathBuf, Stri
         {
             return Err("Drive-relative paths are not supported".into());
         }
-        Ok(workspace(settings)?.join(path))
+        Ok(default_workspace(settings)?.join(path))
     }
 }
 
@@ -150,7 +155,9 @@ fn readable(settings: &AgentSettings, value: &str) -> Result<PathBuf, String> {
     }
     let path = std::fs::canonicalize(requested_path(settings, value)?)
         .map_err(|error| error.to_string())?;
-    let allowed = std::iter::once(&settings.workspace)
+    let allowed = settings
+        .workspaces
+        .iter()
         .chain(&settings.read_directories)
         .filter(|root| !root.as_os_str().is_empty())
         .filter_map(|root| std::fs::canonicalize(root).ok())
@@ -165,7 +172,7 @@ fn writable(settings: &AgentSettings, value: &str) -> Result<PathBuf, String> {
     if !settings.allow_write {
         return Err("Write permission is disabled".into());
     }
-    let root = workspace(settings)?;
+    let roots = workspace_roots(settings)?;
     let requested = requested_path(settings, value)?;
     let mut existing = requested.as_path();
     let mut missing = Vec::new();
@@ -181,8 +188,11 @@ fn writable(settings: &AgentSettings, value: &str) -> Result<PathBuf, String> {
     for component in missing.into_iter().rev() {
         path.push(component);
     }
-    if !path.starts_with(&root) || path == root {
-        return Err("Writes are restricted to files inside the working directory".into());
+    if !roots
+        .iter()
+        .any(|root| path.starts_with(root) && path != root.as_path())
+    {
+        return Err("Writes are restricted to files inside the working directories".into());
     }
     if path.exists() && !path.is_file() {
         return Err("The destination is not a regular file".into());
@@ -464,7 +474,7 @@ async fn execute(
     if !settings.allow_execute {
         return Err("Execute permission is disabled".into());
     }
-    let directory = workspace(settings)?;
+    let directory = default_workspace(settings)?;
     let script = text(args, "command")?;
     if script.len() > 32 * 1024 {
         return Err("The command is too long".into());

@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_HOSTBACKDROPBRUSH, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+    DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_USE_HOSTBACKDROPBRUSH, DWMWINDOWATTRIBUTE,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -61,6 +62,21 @@ pub(crate) fn enable_host_backdrop_brush(hwnd: HWND) -> bool {
         )
     }
     .is_ok()
+}
+
+pub(crate) fn disable_non_client_rendering(hwnd: HWND) {
+    // SAFETY: hwnd is a live window on this UI thread and the policy is an initialized value of
+    // the type requested by DWMWA_NCRENDERING_POLICY for the duration of the synchronous call.
+    if let Err(error) = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &DWMNCRP_DISABLED as *const _ as *const _,
+            size_of::<i32>() as u32,
+        )
+    } {
+        log::warn!("DWM non-client rendering could not be disabled: {error}");
+    }
 }
 
 pub(crate) fn transparency_enabled() -> bool {

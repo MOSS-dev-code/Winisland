@@ -451,6 +451,7 @@ fn draw_library_tile(
                 WidgetKind::Clock => (98.0, 46.0),
                 WidgetKind::Calendar => (60.0, 60.0),
                 WidgetKind::ResourceUsage => (98.0, 46.0),
+                WidgetKind::Pet => (98.0, 46.0),
                 WidgetKind::Settings => (54.0, 54.0),
             };
             draw_mini_card(

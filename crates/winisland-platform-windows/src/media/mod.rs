@@ -9,10 +9,11 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use winisland_platform::{
-    MediaCommand, MediaContext, MediaProvider, MediaSessionHandle, PlatformError, ThumbnailError,
-    Timeline, TrackInfo,
+    MediaCommand, MediaContext, MediaPlaybackMode, MediaProvider, MediaSessionHandle,
+    PlatformError, ThumbnailError, Timeline, TrackInfo,
 };
 
 pub struct WindowsMedia;
@@ -109,6 +110,40 @@ impl WindowsMediaSession {
             .ok()?
             .Value()
             .ok()
+    }
+
+    fn repeat_mode(&self) -> Option<MediaPlaybackAutoRepeatMode> {
+        self.0
+            .GetPlaybackInfo()
+            .ok()?
+            .AutoRepeatMode()
+            .ok()?
+            .Value()
+            .ok()
+    }
+
+    fn shuffle_active(&self) -> Option<bool> {
+        self.0
+            .GetPlaybackInfo()
+            .ok()?
+            .IsShuffleActive()
+            .ok()?
+            .Value()
+            .ok()
+    }
+
+    fn change_repeat(&self, mode: MediaPlaybackAutoRepeatMode) -> Result<bool, PlatformError> {
+        self.0
+            .TryChangeAutoRepeatModeAsync(mode)
+            .and_then(|operation| operation.join())
+            .map_err(PlatformError::backend)
+    }
+
+    fn change_shuffle(&self, active: bool) -> Result<bool, PlatformError> {
+        self.0
+            .TryChangeShuffleActiveAsync(active)
+            .and_then(|operation| operation.join())
+            .map_err(PlatformError::backend)
     }
 }
 
@@ -219,6 +254,65 @@ impl MediaSessionHandle for WindowsMediaSession {
         operation
             .and_then(|operation| operation.join())
             .map_err(PlatformError::backend)
+    }
+
+    fn playback_mode(&self) -> Option<MediaPlaybackMode> {
+        let shuffle = self.shuffle_active();
+        let repeat = self.repeat_mode();
+        if shuffle == Some(true) {
+            Some(MediaPlaybackMode::Shuffle)
+        } else if repeat == Some(MediaPlaybackAutoRepeatMode::Track) {
+            Some(MediaPlaybackMode::SingleLoop)
+        } else if shuffle.is_some() || repeat.is_some() {
+            Some(MediaPlaybackMode::ListLoop)
+        } else {
+            None
+        }
+    }
+
+    fn set_playback_mode(&self, mode: MediaPlaybackMode) -> Result<bool, PlatformError> {
+        let shuffled = self.shuffle_active().unwrap_or(false);
+        match mode {
+            MediaPlaybackMode::Shuffle if shuffled => Ok(true),
+            MediaPlaybackMode::Shuffle => {
+                let changed = self.change_shuffle(true);
+                if changed.as_ref().is_ok_and(|accepted| *accepted)
+                    || self.playback_mode() == Some(mode)
+                {
+                    Ok(true)
+                } else {
+                    changed
+                }
+            }
+            MediaPlaybackMode::SingleLoop | MediaPlaybackMode::ListLoop => {
+                if shuffled {
+                    let cleared = self.change_shuffle(false);
+                    if !cleared.as_ref().is_ok_and(|accepted| *accepted) {
+                        return if self.playback_mode() == Some(mode) {
+                            Ok(true)
+                        } else {
+                            cleared
+                        };
+                    }
+                }
+                let repeat = if mode == MediaPlaybackMode::SingleLoop {
+                    MediaPlaybackAutoRepeatMode::Track
+                } else {
+                    MediaPlaybackAutoRepeatMode::List
+                };
+                if self.repeat_mode() == Some(repeat) {
+                    return Ok(true);
+                }
+                let changed = self.change_repeat(repeat);
+                if changed.as_ref().is_ok_and(|accepted| *accepted)
+                    || self.playback_mode() == Some(mode)
+                {
+                    Ok(true)
+                } else {
+                    changed
+                }
+            }
+        }
     }
 
     fn thumbnail(&self, expected_title: &str) -> Result<Vec<u8>, ThumbnailError> {

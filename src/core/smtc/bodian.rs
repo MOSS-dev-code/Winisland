@@ -1,32 +1,34 @@
 // Modified by MOSS-dev-code, 2026-12;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use winisland_platform::{
-    MediaCapabilities, MediaCommand, MediaContext, MediaKey, MediaSessionHandle, PlatformError,
-    ThumbnailError, Timeline, TimelineDurationSource, TrackInfo,
+    MediaCapabilities, MediaCommand, MediaContext, MediaKey, MediaPlaybackMode, MediaSessionHandle,
+    PlatformError, ThumbnailError, Timeline, TimelineDurationSource, TrackInfo,
 };
 
 pub(super) const SOURCE_APP_ID: &str = "bodian_pc.exe";
 
-const PROCESS_NAME: &str = "bodian_pc.exe";
+const PROCESS_NAME_FRAGMENT: &str = "bodian";
 const SESSION_IDENTITY: u64 = 0xB0D1_0000_0000_0001;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 const ANCHOR_BEFORE_SECS: f64 = 1.0;
 const ANCHOR_AFTER_SECS: f64 = 2.0;
 const MAX_COVER_BYTES: u64 = 16 * 1024 * 1024;
+const MODE_CONFIRM_TIMEOUT: Duration = Duration::from_millis(900);
 
 #[derive(Clone)]
 struct BodianPaths {
     database: PathBuf,
-    log: PathBuf,
+    logs: PathBuf,
 }
 
 #[derive(Clone)]
@@ -51,6 +53,7 @@ struct Snapshot {
     playing: bool,
     position_ms: u64,
     sampled_at: Instant,
+    mode: MediaPlaybackMode,
 }
 
 #[derive(Clone, Copy)]
@@ -59,10 +62,29 @@ struct PlaybackEvent {
     playing: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ModeEvent {
+    at: f64,
+    mode: MediaPlaybackMode,
+}
+
+type PendingMode = Arc<Mutex<Option<(MediaPlaybackMode, Instant)>>>;
+
 struct PlaybackClock {
     playing: bool,
     anchor_sec: f64,
     base_ms: f64,
+}
+
+/// Incremental reader for the log file Bodian is currently writing. Rotated
+/// files are kept separately and are read again only when the clock has to be
+/// rebuilt; tailing every historical log on every tick would rescan the whole
+/// history forever.
+struct ActiveLog {
+    path: PathBuf,
+    offset: u64,
+    pending: Vec<u8>,
+    created: Option<SystemTime>,
 }
 
 impl PlaybackClock {
@@ -101,11 +123,12 @@ struct BodianMonitor {
     paths: Option<BodianPaths>,
     track: Option<TrackRecord>,
     clock: PlaybackClock,
-    log_offset: u64,
-    log_pending: Vec<u8>,
+    active_log: Option<ActiveLog>,
+    last_event_at: Option<f64>,
     last_observed: Option<(String, bool)>,
     revision: u64,
     last_refresh: Option<Instant>,
+    playback_mode: MediaPlaybackMode,
 }
 
 impl BodianMonitor {
@@ -118,11 +141,12 @@ impl BodianMonitor {
                 anchor_sec: 0.0,
                 base_ms: 0.0,
             },
-            log_offset: 0,
-            log_pending: Vec::new(),
+            active_log: None,
+            last_event_at: None,
             last_observed: None,
             revision: 0,
             last_refresh: None,
+            playback_mode: MediaPlaybackMode::default(),
         }
     }
 
@@ -130,6 +154,7 @@ impl BodianMonitor {
         &mut self,
         shared: &Arc<Mutex<Option<Snapshot>>>,
         pending_seek: &Arc<Mutex<Option<(String, u64)>>>,
+        pending_mode: &PendingMode,
     ) {
         let now = Instant::now();
         if self
@@ -140,7 +165,7 @@ impl BodianMonitor {
         }
         self.last_refresh = Some(now);
 
-        if !crate::platform::shell().process_running(PROCESS_NAME) {
+        if !crate::platform::shell().process_running_matching(PROCESS_NAME_FRAGMENT) {
             self.clear(shared);
             return;
         }
@@ -159,13 +184,10 @@ impl BodianMonitor {
             .is_none_or(|current| current.key != track.key);
         if track_changed {
             let _ = pending_seek.lock().take();
-            let (clock, offset) = reconstruct_clock(&track, &paths.log);
-            self.clock = clock;
             self.track = Some(track.clone());
-            self.log_offset = offset;
-            self.log_pending.clear();
+            self.rebuild_logs(&paths.logs, &track);
         } else {
-            self.follow_log(&paths.log);
+            self.follow_logs(&paths.logs, &track);
         }
 
         let now_sec = local_now_seconds();
@@ -204,6 +226,7 @@ impl BodianMonitor {
             playing: self.clock.playing,
             position_ms,
             sampled_at: Instant::now(),
+            mode: displayed_mode(self.playback_mode, pending_mode),
         });
     }
 
@@ -215,45 +238,133 @@ impl BodianMonitor {
             anchor_sec: 0.0,
             base_ms: 0.0,
         };
-        self.log_offset = 0;
-        self.log_pending.clear();
-        if removed || self.last_observed.take().is_some() {
+        self.active_log = None;
+        self.last_event_at = None;
+        let mode_changed = self.playback_mode != MediaPlaybackMode::default();
+        self.playback_mode = MediaPlaybackMode::default();
+        if removed || mode_changed || self.last_observed.take().is_some() {
             self.revision = self.revision.wrapping_add(1);
             log::info!("Bodian Music fallback: cleared");
         }
     }
 
-    fn follow_log(&mut self, path: &Path) {
-        let Ok(mut file) = fs::File::open(path) else {
-            return;
-        };
-        let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
-            return;
-        };
-        if length < self.log_offset {
-            self.log_offset = 0;
-            self.log_pending.clear();
+    /// Replays every available log segment from the start. This is only needed
+    /// when the database selects another track or the active segment changes
+    /// underneath the incremental reader; either case may have skipped lines
+    /// between two polls.
+    fn rebuild_logs(&mut self, directory: &Path, track: &TrackRecord) {
+        let (clock, active_log, last_event_at, playback_mode) = reconstruct_clock(track, directory);
+        self.clock = clock;
+        self.active_log = active_log;
+        self.last_event_at = last_event_at;
+        if playback_mode != self.playback_mode {
+            self.playback_mode = playback_mode;
+            self.revision = self.revision.wrapping_add(1);
+            log::info!(
+                "Bodian Music fallback: playback mode -> {:?}",
+                self.playback_mode
+            );
         }
-        if file.seek(SeekFrom::Start(self.log_offset)).is_err() {
+    }
+
+    /// Follows the log currently being written. Rotation, truncation, replacement
+    /// or an out-of-order append makes the incremental state ambiguous, so that
+    /// single tick rebuilds the clock from every retained segment instead of
+    /// patching a possibly stale clock.
+    fn follow_logs(&mut self, directory: &Path, track: &TrackRecord) {
+        let Some(path) = active_log(directory) else {
+            // Rotation may briefly leave the directory without a match. A new
+            // active file will take the rebuild path below on its first tick.
+            self.active_log = None;
+            return;
+        };
+        let Some(cursor) = self.active_log.as_ref() else {
+            self.rebuild_logs(directory, track);
+            return;
+        };
+        if cursor.path != path {
+            self.rebuild_logs(directory, track);
+            return;
+        }
+        let Ok(mut file) = fs::File::open(&path) else {
+            return;
+        };
+        let Ok(metadata) = file.metadata() else {
+            return;
+        };
+        let created = metadata.created().ok();
+        let replaced = matches!(
+            (cursor.created, created),
+            (Some(previous), Some(current)) if previous != current
+        );
+        if metadata.len() < cursor.offset || replaced {
+            self.rebuild_logs(directory, track);
+            return;
+        }
+        if metadata.len() == cursor.offset {
+            return;
+        }
+        let offset = cursor.offset;
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            self.rebuild_logs(directory, track);
             return;
         }
         let mut bytes = Vec::new();
         if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
             return;
         }
-        self.log_offset = self.log_offset.saturating_add(bytes.len() as u64);
-        self.log_pending.extend_from_slice(&bytes);
-        let end = self
-            .log_pending
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |index| index + 1);
-        if end == 0 {
+        let end_offset = offset.saturating_add(bytes.len() as u64);
+        if file.metadata().is_ok_and(|after| after.len() < end_offset) {
+            // The file was truncated while it was being read.
+            self.rebuild_logs(directory, track);
             return;
         }
-        let complete: Vec<u8> = self.log_pending.drain(..end).collect();
-        for event in parse_events(&complete) {
+        let Some(cursor) = self.active_log.as_mut() else {
+            return;
+        };
+        cursor.offset = end_offset;
+        let mut pending = std::mem::take(&mut cursor.pending);
+        pending.extend_from_slice(&bytes);
+        let Some(end) = pending
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+        else {
+            cursor.pending = pending;
+            return;
+        };
+        let complete = &pending[..end];
+        let mut events = parse_events(complete);
+        let mut mode_events = parse_mode_events(complete);
+        cursor.pending = pending[end..].to_vec();
+        ordered_events(&mut events);
+        mode_events.sort_by(|left, right| left.at.total_cmp(&right.at));
+        let out_of_order = self.last_event_at.is_some_and(|last| {
+            events.first().is_some_and(|event| event.at < last)
+                || mode_events.first().is_some_and(|event| event.at < last)
+        });
+        if out_of_order {
+            // A line appended later carried an earlier timestamp. Applying it
+            // now would move the clock or mode backwards; replay all segments in order.
+            self.rebuild_logs(directory, track);
+            return;
+        }
+        if let Some(last) = events.last().map(|event| event.at) {
+            self.last_event_at = Some(self.last_event_at.map_or(last, |seen| seen.max(last)));
+        }
+        for event in events {
             self.clock.apply(event.at, event.playing);
+        }
+        let old_mode = self.playback_mode;
+        if let Some(event) = mode_events.last() {
+            self.playback_mode = event.mode;
+        }
+        if self.playback_mode != old_mode {
+            self.revision = self.revision.wrapping_add(1);
+            log::info!(
+                "Bodian Music fallback: playback mode -> {:?}",
+                self.playback_mode
+            );
         }
     }
 }
@@ -262,6 +373,7 @@ pub(super) struct FallbackMediaContext {
     base: Box<dyn MediaContext>,
     state: Arc<Mutex<Option<Snapshot>>>,
     pending_seek: Arc<Mutex<Option<(String, u64)>>>,
+    pending_mode: PendingMode,
     monitor: RefCell<BodianMonitor>,
     seen_revision: Cell<u64>,
 }
@@ -272,6 +384,7 @@ impl FallbackMediaContext {
             base,
             state: Arc::new(Mutex::new(None)),
             pending_seek: Arc::new(Mutex::new(None)),
+            pending_mode: Arc::new(Mutex::new(None)),
             monitor: RefCell::new(BodianMonitor::new()),
             seen_revision: Cell::new(0),
         }
@@ -280,7 +393,7 @@ impl FallbackMediaContext {
     fn refresh(&self) {
         self.monitor
             .borrow_mut()
-            .refresh(&self.state, &self.pending_seek);
+            .refresh(&self.state, &self.pending_seek, &self.pending_mode);
     }
 
     fn session(&self) -> Option<Arc<dyn MediaSessionHandle>> {
@@ -288,6 +401,7 @@ impl FallbackMediaContext {
             Arc::new(BodianSession {
                 state: Arc::clone(&self.state),
                 pending_seek: Arc::clone(&self.pending_seek),
+                pending_mode: Arc::clone(&self.pending_mode),
             }) as Arc<dyn MediaSessionHandle>
         })
     }
@@ -326,6 +440,7 @@ impl MediaContext for FallbackMediaContext {
 struct BodianSession {
     state: Arc<Mutex<Option<Snapshot>>>,
     pending_seek: Arc<Mutex<Option<(String, u64)>>>,
+    pending_mode: PendingMode,
 }
 
 impl MediaSessionHandle for BodianSession {
@@ -423,6 +538,31 @@ impl MediaSessionHandle for BodianSession {
         crate::platform::shell().send_media_key(key).map(|()| true)
     }
 
+    fn playback_mode(&self) -> Option<MediaPlaybackMode> {
+        self.state.lock().as_ref().map(|snapshot| snapshot.mode)
+    }
+
+    fn set_playback_mode(&self, mode: MediaPlaybackMode) -> Result<bool, PlatformError> {
+        let mut current = match self.playback_mode() {
+            Some(mode) => mode,
+            None => return Ok(false),
+        };
+        while current != mode {
+            if !crate::platform::shell().cycle_playback_mode_fallback(SOURCE_APP_ID)? {
+                return Ok(false);
+            }
+            current = current.next();
+            let mut state = self.state.lock();
+            let Some(snapshot) = state.as_mut() else {
+                return Ok(false);
+            };
+            snapshot.mode = current;
+            drop(state);
+            *self.pending_mode.lock() = Some((current, Instant::now()));
+        }
+        Ok(true)
+    }
+
     fn thumbnail(&self, expected_title: &str) -> Result<Vec<u8>, ThumbnailError> {
         let cover_url = {
             let state = self.state.lock();
@@ -502,6 +642,22 @@ impl BodianSession {
     }
 }
 
+/// Keeps a requested mode visible until its log line arrives or the short confirmation window
+/// expires. Without this, a poll just before Bodian flushes the log would publish the old mode
+/// over the optimistic one and make the button appear to bounce back.
+fn displayed_mode(actual: MediaPlaybackMode, pending: &PendingMode) -> MediaPlaybackMode {
+    let mut pending = pending.lock();
+    let Some((requested, at)) = *pending else {
+        return actual;
+    };
+    if actual == requested || at.elapsed() >= MODE_CONFIRM_TIMEOUT {
+        *pending = None;
+        actual
+    } else {
+        requested
+    }
+}
+
 fn discover_paths() -> Option<BodianPaths> {
     let root = dirs::data_local_dir()?
         .join("cn.wenyu.bodian")
@@ -512,8 +668,33 @@ fn discover_paths() -> Option<BodianPaths> {
     }
     Some(BodianPaths {
         database,
-        log: root.join("bdlog").join("log_0.log"),
+        logs: root.join("bdlog"),
     })
+}
+
+/// Bodian ships both a Start-menu client and a local W1 client. Either can own
+/// the installation, so expose the option when any known executable or its
+/// local database is present.
+pub(super) fn available() -> bool {
+    if discover_paths().is_some() {
+        return true;
+    }
+    let local = dirs::data_local_dir().is_some_and(|root| {
+        root.join("cn.wenyu.bodian")
+            .join("bodian_pc")
+            .join("BoDian_W1.exe")
+            .is_file()
+    });
+    let installed = ["ProgramFiles(x86)", "ProgramFiles"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .any(|root| {
+            Path::new(&root)
+                .join("bodian")
+                .join("bodian_pc.exe")
+                .is_file()
+        });
+    local || installed
 }
 
 fn read_latest_track(path: &Path) -> Option<TrackRecord> {
@@ -580,13 +761,126 @@ fn text_field(value: &Value, keys: &[&str]) -> String {
         .to_owned()
 }
 
-fn reconstruct_clock(track: &TrackRecord, log: &Path) -> (PlaybackClock, u64) {
-    let data = fs::read(log).unwrap_or_default();
-    let complete_end = data
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1);
-    let events = parse_events(&data[..complete_end]);
+fn log_index(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix("log_")?.strip_suffix(".log")?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn log_files(directory: &Path) -> Vec<(u64, PathBuf)> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(index) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(log_index)
+        else {
+            continue;
+        };
+        files.push((index, path));
+    }
+    // Bodian numbers rotated segments upward. Ordering by that number keeps
+    // equal-timestamp lines in their original segment order before the stable
+    // sort in `ordered_events`; the timestamp remains the primary key.
+    files.sort_by_key(|(index, _)| *index);
+    files
+}
+
+fn active_log(directory: &Path) -> Option<PathBuf> {
+    log_files(directory)
+        .into_iter()
+        .filter_map(|(index, path)| {
+            let modified = fs::metadata(&path)
+                .ok()?
+                .modified()
+                .ok()?
+                .max(SystemTime::UNIX_EPOCH);
+            Some(((modified, index), path))
+        })
+        .max_by_key(|(order, _)| *order)
+        .map(|(_, path)| path)
+}
+
+fn reconstruct_clock(
+    track: &TrackRecord,
+    directory: &Path,
+) -> (
+    PlaybackClock,
+    Option<ActiveLog>,
+    Option<f64>,
+    MediaPlaybackMode,
+) {
+    let active = active_log(directory);
+    let mut events = Vec::new();
+    let mut mode_events = Vec::new();
+    let mut cursor = None;
+    // A rotation may copy or overlap tail lines into the new segment. Suppress
+    // only repeats coming from a *different* file: true/false/true within one
+    // millisecond is a legitimate sequence and must keep its order.
+    let mut seen_in_earlier_files = HashSet::new();
+    for (_, path) in log_files(directory) {
+        let Ok(mut file) = fs::File::open(&path) else {
+            continue;
+        };
+        let created = file
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.created().ok());
+        let mut data = Vec::new();
+        if file.read_to_end(&mut data).is_err() {
+            continue;
+        }
+        let complete_end = data
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        let complete = &data[..complete_end];
+        let mut file_events = parse_events(complete);
+        mode_events.extend(parse_mode_events(complete));
+        file_events
+            .retain(|event| !seen_in_earlier_files.contains(&(event.at.to_bits(), event.playing)));
+        for event in &file_events {
+            seen_in_earlier_files.insert((event.at.to_bits(), event.playing));
+        }
+        events.extend(file_events);
+        if active.as_ref() == Some(&path) {
+            // Keep the trailing partial line so the next append can finish it;
+            // all complete events above are already included in the rebuild.
+            cursor = Some(ActiveLog {
+                path,
+                offset: data.len() as u64,
+                pending: data[complete_end..].to_vec(),
+                created,
+            });
+        }
+    }
+    ordered_events(&mut events);
+    mode_events.sort_by(|left, right| left.at.total_cmp(&right.at));
+    let playback_mode = mode_events
+        .last()
+        .map_or(MediaPlaybackMode::default(), |event| event.mode);
+    let last_event_at = events.last().map(|event| event.at);
+    (
+        clock_from_events(track, &events),
+        cursor,
+        last_event_at,
+        playback_mode,
+    )
+}
+
+fn clock_from_events(track: &TrackRecord, events: &[PlaybackEvent]) -> PlaybackClock {
     let anchor = events
         .iter()
         .enumerate()
@@ -620,7 +914,7 @@ fn reconstruct_clock(track: &TrackRecord, log: &Path) -> (PlaybackClock, u64) {
     for event in &events[start..] {
         clock.apply(event.at, event.playing);
     }
-    (clock, complete_end as u64)
+    clock
 }
 
 fn parse_events(bytes: &[u8]) -> Vec<PlaybackEvent> {
@@ -643,6 +937,44 @@ fn parse_events(bytes: &[u8]) -> Vec<PlaybackEvent> {
         events.push(PlaybackEvent { at, playing });
     }
     events
+}
+
+fn parse_mode_events(bytes: &[u8]) -> Vec<ModeEvent> {
+    let mut events = Vec::new();
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let Some(mode) = parse_mode_line(line) else {
+            continue;
+        };
+        let Some(at) = parse_timestamp_prefix_bytes(&line[..line.len().min(23)]) else {
+            continue;
+        };
+        events.push(ModeEvent { at, mode });
+    }
+    events
+}
+
+fn parse_mode_line(line: &[u8]) -> Option<MediaPlaybackMode> {
+    let changed = "更新播放模式=".as_bytes();
+    let stat = b"|PLAY_MODE:";
+    let tail = find_bytes(line, changed)
+        .map(|marker| &line[marker + changed.len()..])
+        .or_else(|| find_bytes(line, stat).map(|marker| &line[marker + stat.len()..]))?;
+    match *tail.first()? {
+        b'0' => Some(MediaPlaybackMode::ListLoop),
+        b'1' => Some(MediaPlaybackMode::SingleLoop),
+        b'2' => Some(MediaPlaybackMode::Shuffle),
+        _ => None,
+    }
+}
+
+/// Segments are read independently and can overlap after a rotation. Timestamp
+/// order is authoritative; the stable sort keeps original line order for events
+/// that share a millisecond. Exact repeated state transitions are collapsed.
+fn ordered_events(events: &mut Vec<PlaybackEvent>) {
+    events.sort_by(|left, right| left.at.total_cmp(&right.at));
+    events.dedup_by(|later, earlier| {
+        earlier.playing == later.playing && (earlier.at - later.at).abs() < 0.0005
+    });
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {

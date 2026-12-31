@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "WinIsland"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "dirs",
@@ -5819,14 +5819,14 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winisland-builtin-plugins"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "winisland-plugin-api",
 ]
 
 [[package]]
 name = "winisland-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -5845,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "winisland-lingosoul"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "cpal",
@@ -5873,11 +5873,11 @@ dependencies = [
 
 [[package]]
 name = "winisland-platform"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "winisland-platform-windows"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dirs",
  "image",
@@ -5913,7 +5913,7 @@ dependencies = [
 
 [[package]]
 name = "winisland-plugin-host"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libloading 0.9.0",
  "log",
@@ -5940,7 +5940,7 @@ dependencies = [
 
 [[package]]
 name = "winisland-render"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "harfrust",
  "image",
@@ -5953,7 +5953,7 @@ dependencies = [
 
 [[package]]
 name = "winisland-updater"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -5967,7 +5967,7 @@ dependencies = [
 
 [[package]]
 name = "winisland-utils"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "educe",
  "log",
@@ -5977,7 +5977,7 @@ dependencies = [
 
 [[package]]
 name = "winisland-utils-derive"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",

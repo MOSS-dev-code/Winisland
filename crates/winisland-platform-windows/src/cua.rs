@@ -52,6 +52,22 @@ impl ComputerUse for WindowsComputerUse {
     fn request(&self, method: &str, params: &str) -> Result<String, String> {
         let params: Value = serde_json::from_str(params)
             .map_err(|error| format!("CUA_INVALID_ARGUMENT: invalid parameters: {error}"))?;
+        let mouse_operation = matches!(
+            method,
+            "click" | "mouseMove" | "toggleMouse" | "drag" | "scroll"
+        );
+        if method == "scroll"
+            || (mouse_operation
+                && params
+                    .get("useSystemInput")
+                    .and_then(Value::as_bool)
+                    .is_some_and(|value| value))
+        {
+            return Err(
+                "CUA_UNSUPPORTED: real system mouse input is unavailable; use background mouse input or UI Automation. System keyboard input remains available for keyboard actions."
+                    .into(),
+            );
+        }
         let value = request(method, params).map_err(|error| error.to_string())?;
         serde_json::to_string(&value)
             .map_err(|error| format!("CUA_PROTOCOL: cannot encode result: {error}"))
@@ -492,19 +508,25 @@ fn handshake(
         "maxRequestBytes": 1_048_576_u64,
         "maxResponseBytes": 33_554_432_u64,
         "axTimeoutMs": 5_000_u64,
-        "textEventIntervalMs": 0.25,
+        // Background typing posts ordered window messages; the old 0.5 ms
+        // per-character timer added latency without making delivery reliable.
+        "textEventIntervalMs": 0.0,
         "screenshotTimeoutMs": 5_000_u64,
         "timeoutMs": 30_000_u64,
         "graceMs": 3_000_u64,
-        "pollIntervalMs": 25_u64,
+        "pollIntervalMs": 10_u64,
         "maxClickHoldMs": 5_000_u64,
         "maxDiffNotifications": 50_u64,
         "recentActivityWindowMs": recent_activity_window_ms
             .map_or_else(|| json!("off"), |milliseconds| json!(milliseconds)),
         "inputGap": {
             "show": "off",
-            "activate": {"quietForMs": 1_000_u64, "maxWaitMs": 4_000_u64, "events": "keyboard"},
-            "useSystemInput": {"quietForMs": 500_u64, "maxWaitMs": 1_000_u64, "events": "all"},
+            // The helper always applies its third policy to background typing
+            // and clipboard paste even though they target one window. Keep
+            // activation's foreground-change guard short and make that
+            // background-only policy effectively immediate.
+            "activate": {"quietForMs": 100_u64, "maxWaitMs": 500_u64, "events": "keyboard"},
+            "useSystemInput": {"quietForMs": 1_u64, "maxWaitMs": 1_u64, "events": "all"},
         },
     });
     if let Some(read_key) = activity_read_key {

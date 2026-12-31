@@ -1,5 +1,6 @@
 // Modified by MOSS-dev-code, 2026-12;
 mod agent;
+mod device;
 mod weather;
 mod web;
 
@@ -10,7 +11,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
-use winisland_core::assistant::AssistantCommand;
+use winisland_core::assistant::{AssistantCommand, AssistantMode};
 
 use crate::{AgentSettings, AssistantSettings, Event, LlmSettings, SharedHost, memory::Memory};
 
@@ -34,12 +35,6 @@ struct ComputerUseFrames {
 }
 
 impl ComputerUseFrames {
-    fn clear(&self) {
-        if let Ok(mut frames) = self.frames.lock() {
-            frames.clear();
-        }
-    }
-
     fn observe(&self, method: &str, params: &Value, result: &Value) {
         let app = params
             .get("appHandle")
@@ -98,7 +93,7 @@ impl ComputerUseFrames {
 
     /// The helper's native protocol takes window pixels; convert the model's thousandths once.
     fn absolute(&self, method: &str, params: &mut Value) -> Result<(), String> {
-        if !matches!(method, "click" | "mouseMove" | "scroll" | "drag") {
+        if !matches!(method, "click" | "mouseMove" | "drag") {
             return Ok(());
         }
         let Some(object) = params.as_object_mut() else {
@@ -166,15 +161,6 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    pub fn reset(&self) -> Result<(), String> {
-        self.agent.reset()?;
-        self.coordinates.clear();
-        if let Ok(mut question) = self.question.lock() {
-            question.clear();
-        }
-        Ok(())
-    }
-
     pub fn new(
         host: SharedHost,
         client: reqwest::Client,
@@ -227,17 +213,21 @@ impl Tools {
         }
     }
 
-    pub fn specs(&self) -> Vec<ToolSpec> {
+    pub fn specs(&self, mode: AssistantMode) -> Vec<ToolSpec> {
         let mut specs: Vec<_> = self
             .catalog
             .iter()
-            .filter(|tool| match tool.name.as_str() {
-                "read" | "write" | "update" | "execute" => self.agent.available(&tool.name),
-                "media_control" | "media_status" | "seek_media" => self.policy.allow_media_tools,
-                "clipboard_read" | "clipboard_write" => self.policy.allow_clipboard_tools,
-                "computer_use" => self.policy.allow_computer_use,
-                "web_search" | "web_fetch" => self.policy.allow_web_tools,
-                "remember" => self.policy.memory_enabled,
+            .filter(|tool| match (mode, tool.name.as_str()) {
+                (AssistantMode::Chat, "web_search" | "web_fetch") => self.policy.allow_web_tools,
+                (AssistantMode::Chat, _) => false,
+                (_, "read" | "write" | "update" | "execute") => self.agent.available(&tool.name),
+                (_, "media_control" | "media_status" | "seek_media") => {
+                    self.policy.allow_media_tools
+                }
+                (_, "clipboard_read" | "clipboard_write") => self.policy.allow_clipboard_tools,
+                (_, "computer_use") => self.policy.allow_computer_use,
+                (_, "web_search" | "web_fetch") => self.policy.allow_web_tools,
+                (_, "remember") => self.policy.memory_enabled,
                 _ => true,
             })
             .cloned()
@@ -255,24 +245,6 @@ impl Tools {
                 .and_then(Value::as_array_mut)
         {
             methods.retain(|method| method.as_str() != Some("screenshot"));
-        }
-        if !self.policy.allow_computer_system_input
-            && let Some(tool) = specs.iter_mut().find(|tool| tool.name == "computer_use")
-        {
-            if let Some(methods) = tool
-                .schema
-                .pointer_mut("/properties/method/enum")
-                .and_then(Value::as_array_mut)
-            {
-                methods.retain(|method| method.as_str() != Some("scroll"));
-            }
-            if let Some(properties) = tool
-                .schema
-                .pointer_mut("/properties")
-                .and_then(Value::as_object_mut)
-            {
-                properties.remove("useSystemInput");
-            }
         }
         if let Some(plugins) = &self.plugins {
             specs.push(ToolSpec {
@@ -320,10 +292,17 @@ impl Tools {
         &self,
         name: &str,
         args: &Value,
+        mode: AssistantMode,
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         if cancel.is_cancelled() {
             return Err("Operation cancelled".into());
+        }
+        if mode == AssistantMode::Chat && !matches!(name, "web_search" | "web_fetch") {
+            return Err(
+                "Chat mode only supports conversation and web search. Switch MOSS to Work mode to use tools that can affect the computer."
+                    .into(),
+            );
         }
         match name {
             "read" | "write" | "update" | "execute" => self.agent.call(name, args, cancel).await,
@@ -334,6 +313,8 @@ impl Tools {
                 Ok(json!({"seconds": seconds, "cancelled": seconds == 0}))
             }
             "get_weather" => weather::get(&self.client, args.get("city").and_then(Value::as_str).unwrap_or_default(), &self.host.language()).await,
+            "get_device_status" => device::status(cancel).await,
+            "set_device" => device::set(args, cancel).await,
             "open_app" => {
                 let query = required_text(args, "name")?.to_owned();
                 let host = self.host.clone();
@@ -485,32 +466,43 @@ impl Tools {
                 if method == "screenshot" && !self.policy.allow_computer_screenshots {
                     return Err("Computer screenshots are disabled in 550W·MOSS settings".into());
                 }
-                if !self.policy.allow_computer_system_input {
-                    if method == "scroll" {
-                        return Err(
-                            "System mouse input is disabled in 550W·MOSS settings. Enable system input to use scroll."
-                                .into(),
-                        );
-                    }
-                    if computer_argument(args, "useSystemInput", "use_system_input")
-                        .and_then(Value::as_bool)
-                        == Some(true)
-                    {
-                        return Err(
-                            "System mouse and keyboard input is disabled in 550W·MOSS settings".into(),
-                        );
-                    }
+                if method == "scroll" {
+                    return Err(
+                        "Scrolling requires real system mouse input, which MOSS is not allowed to use. Use a UI Automation Scroll or SetScrollPercent action on the target element, or a command-line or built-in alternative when available."
+                            .into(),
+                    );
                 }
                 let mut params = computer_use_params(&method, args)?;
                 self.coordinates.absolute(&method, &mut params)?;
                 self.host
                     .set_computer_use_animations(self.policy.allow_computer_animations);
-                let host = self.host.clone();
                 let observed_method = method.clone();
                 let observed_params = params.clone();
-                let result = tokio::task::spawn_blocking(move || host.computer_use(&method, params))
+                let mut result = Err(String::new());
+                for attempt in 0..2u64 {
+                    let host = self.host.clone();
+                    let attempt_method = method.clone();
+                    let attempt_params = params.clone();
+                    result = tokio::task::spawn_blocking(move || {
+                        host.computer_use(&attempt_method, attempt_params)
+                    })
                     .await
                     .map_err(|error| error.to_string())?;
+                    let recent_input = result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| error.contains("Recent user input"));
+                    if !recent_input || attempt == 1 {
+                        break;
+                    }
+                    if cancel.is_cancelled() {
+                        return Err("Operation cancelled".into());
+                    }
+                    // The helper explicitly did not perform the action because
+                    // user input was recent. One short retry rides out the
+                    // refusal without another API round or a duplicate action.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
                 if let Ok(value) = &result {
                     self.coordinates
                         .observe(&observed_method, &observed_params, value);
@@ -675,45 +667,6 @@ fn computer_relative_point(args: &Value, camel: &str, snake: &str) -> Result<u64
         .ok_or_else(|| format!("Field {camel} must be an integer from 0 to 999"))
 }
 
-fn computer_signed_integer(
-    args: &Value,
-    camel: &str,
-    snake: &str,
-    minimum: i64,
-    maximum: i64,
-) -> Result<Option<i64>, String> {
-    let Some(value) = computer_argument(args, camel, snake) else {
-        return Ok(None);
-    };
-    if matches!(value, Value::Null) {
-        return Ok(None);
-    }
-    let number = value
-        .as_i64()
-        .or_else(|| {
-            value
-                .as_f64()
-                .filter(|number| number.is_finite() && number.fract() == 0.0)
-                .map(|number| number as i64)
-        })
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()));
-    number
-        .filter(|number| (minimum..=maximum).contains(number))
-        .map(Some)
-        .ok_or_else(|| format!("Field {camel} must be an integer from {minimum} to {maximum}"))
-}
-
-fn computer_system_input(params: &mut Map<String, Value>, args: &Value) -> Result<(), String> {
-    match computer_argument(args, "useSystemInput", "use_system_input") {
-        None | Some(Value::Null) => Ok(()),
-        Some(Value::Bool(value)) => {
-            params.insert("useSystemInput".into(), Value::Bool(*value));
-            Ok(())
-        }
-        Some(_) => Err("useSystemInput must be true or false".into()),
-    }
-}
-
 fn computer_direction(args: &Value) -> Result<String, String> {
     let direction = computer_text(args, "direction", "direction")?;
     if !matches!(direction.as_str(), "down" | "up") {
@@ -855,7 +808,6 @@ fn computer_use_params(method: &str, args: &Value) -> Result<Value, String> {
             if method == "click" {
                 computer_pointer(&mut params, args)?;
             }
-            computer_system_input(&mut params, args)?;
             if let Some(element) = computer_optional_text(args, "elementId", "element_id")? {
                 params.insert(
                     "snapshotId".into(),
@@ -899,7 +851,6 @@ fn computer_use_params(method: &str, args: &Value) -> Result<Value, String> {
             if let Some(modifiers) = computer_modifiers(args)? {
                 params.insert("modifiers".into(), json!(modifiers));
             }
-            computer_system_input(&mut params, args)?;
         }
         "toggleMouse" => {
             params.insert(
@@ -916,7 +867,6 @@ fn computer_use_params(method: &str, args: &Value) -> Result<Value, String> {
             }
             params.insert("mouseButton".into(), Value::String(button));
             params.insert("direction".into(), Value::String(computer_direction(args)?));
-            computer_system_input(&mut params, args)?;
         }
         "sendKeyEvent" => {
             params.insert(
@@ -928,40 +878,6 @@ fn computer_use_params(method: &str, args: &Value) -> Result<Value, String> {
             }
             params.insert("key".into(), json!(computer_text(args, "key", "key")?));
             params.insert("direction".into(), Value::String(computer_direction(args)?));
-            computer_system_input(&mut params, args)?;
-        }
-        "scroll" => {
-            params.insert(
-                "appHandle".into(),
-                json!(computer_text(args, "appHandle", "app_handle")?),
-            );
-            params.insert(
-                "windowId".into(),
-                json!(computer_text(args, "windowId", "window_id")?),
-            );
-            if let Some(snapshot) = computer_optional_text(args, "snapshotId", "snapshot_id")? {
-                params.insert("snapshotId".into(), Value::String(snapshot));
-            }
-            if computer_optional_bool(args, "relative", "relative")? != Some(true) {
-                return Err("scroll requires relative=true with x and y from 0 to 999".into());
-            }
-            params.insert("relative".into(), Value::Bool(true));
-            params.insert("x".into(), json!(computer_relative_point(args, "x", "x")?));
-            params.insert("y".into(), json!(computer_relative_point(args, "y", "y")?));
-            params.insert(
-                "deltaLinesX".into(),
-                json!(
-                    computer_signed_integer(args, "deltaLinesX", "delta_lines_x", -10, 10)?
-                        .unwrap_or(0)
-                ),
-            );
-            params.insert(
-                "deltaLinesY".into(),
-                json!(
-                    computer_signed_integer(args, "deltaLinesY", "delta_lines_y", -10, 10)?
-                        .unwrap_or(0)
-                ),
-            );
         }
         "drag" => {
             params.insert(
@@ -999,9 +915,10 @@ fn computer_use_params(method: &str, args: &Value) -> Result<Value, String> {
                     json!(computer_relative_point(args, key, snake)?),
                 );
             }
-            params.insert("durationMs".into(), json!(400));
-            params.insert("steps".into(), json!(20));
-            computer_system_input(&mut params, args)?;
+            // Background drag posts each intermediate mouse move; keep enough
+            // points for drag targets without the previous 400 ms fixed wait.
+            params.insert("durationMs".into(), json!(160));
+            params.insert("steps".into(), json!(16));
         }
         "paste" => {
             params.insert(
@@ -1019,11 +936,13 @@ fn computer_use_params(method: &str, args: &Value) -> Result<Value, String> {
                 params.insert("format".into(), Value::String(format));
             }
             params.insert("maxClipboardBytes".into(), json!(33_554_432));
-            params.insert("pasteReadTimeoutMs".into(), json!(1_000));
-            params.insert("maxElements".into(), json!(800));
-            params.insert("maxDepth".into(), json!(16));
         }
         _ => return Err(format!("Unsupported Computer Use method: {method}")),
+    }
+    if matches!(method, "pressKey" | "sendKeyEvent")
+        && computer_optional_bool(args, "useSystemInput", "use_system_input")? == Some(true)
+    {
+        params.insert("useSystemInput".into(), Value::Bool(true));
     }
     Ok(Value::Object(params))
 }

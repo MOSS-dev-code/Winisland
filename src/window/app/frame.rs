@@ -86,6 +86,9 @@ impl App {
         let dt =
             (take_elapsed(&mut self.last_update_time, now).as_secs_f32() * 60.0).clamp(0.1, 6.0);
 
+        // The settings window can show the pet preview while the island itself is hidden, so
+        // the activity snapshot is updated before the island-only early return below.
+        self.update_pet_activity();
         if !self.visible {
             self.memory.set_activity(MemoryActivity::default());
             self.compact_overlay.finish_volume_drag();

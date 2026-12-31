@@ -72,6 +72,9 @@ pub(super) fn run(handler: &mut dyn AppHandler) -> Result<(), PlatformError> {
         if !message.is_null() {
             // SAFETY: winit supplies a valid MSG pointer for this synchronous callback.
             let message = unsafe { &*message.cast::<MSG>() };
+            if super::text_input::handle_message(message) {
+                return true;
+            }
             if message.message == windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY {
                 crate::shell::plugin_commands::pressed(message.wParam.0);
             }

@@ -3,6 +3,7 @@ mod attrs;
 mod hit_test;
 mod r#loop;
 pub(crate) mod styles;
+mod text_input;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,12 +11,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::Touch::{RegisterTouchWindow, TWF_WANTPALM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic,
+    SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+    ShowWindow,
+};
 use winisland_platform::{
     AppHandler, BackdropCaptureFrame, BackdropCaptureRequest, CursorKind, DisplayProvider,
     HitRegion, HostBackdropParams, MonitorId, MonitorInfo, NativeSurface, OverlaySpec,
-    OverlayStyles, PlatformError, SettingsSpec, Theme, WindowId, WindowPosition, WindowSize,
-    WindowSystem,
+    OverlayStyles, PlatformError, SettingsSpec, TextInputAction, TextInputState, Theme, WindowId,
+    WindowPosition, WindowSize, WindowSystem,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -38,6 +45,7 @@ struct WindowRecord {
     host_backdrop: Option<Rc<HostBackdrop>>,
     window_backdrop: Option<Rc<WindowBackdrop>>,
     input: Option<Rc<hit_test::InputWindow>>,
+    text_input: Option<text_input::NativeTextInput>,
     backdrop_capture: Option<Rc<BackdropCapture>>,
     skip_taskbar: Option<bool>,
     window: Arc<Window>,
@@ -98,6 +106,7 @@ fn register_window(
         host_backdrop: None,
         window_backdrop: None,
         input,
+        text_input: None,
         backdrop_capture: None,
         skip_taskbar: None,
         window,
@@ -117,6 +126,30 @@ fn get_input_window(id: WindowId) -> Option<Arc<Window>> {
                 .as_ref()
                 .map_or_else(|| record.window.clone(), |input| input.window.clone())
         })
+    })
+}
+
+fn native_text_input(id: WindowId) -> Option<HWND> {
+    WINDOWS.with(|windows| {
+        windows.borrow().get(&id).and_then(|record| {
+            record
+                .text_input
+                .as_ref()
+                .map(text_input::NativeTextInput::hwnd)
+        })
+    })
+}
+
+fn screen_text_input_area(
+    id: WindowId,
+    area: winisland_platform::Rect,
+) -> Option<winisland_platform::Rect> {
+    let origin = get_input_window(id)?.inner_position().ok()?;
+    Some(winisland_platform::Rect {
+        left: origin.x + area.left,
+        top: origin.y + area.top,
+        right: origin.x + area.right,
+        bottom: origin.y + area.bottom,
     })
 }
 
@@ -345,11 +378,13 @@ impl WindowSystem for WindowsWindowSystem {
                     .find(|monitor| monitor_id(monitor) == id)
             });
             let attributes = attrs::settings_attributes(spec, monitor.as_ref());
-            Ok(register_window(
-                create_window(event_loop, attributes)?,
-                None,
-                None,
-            ))
+            let window = create_window(event_loop, attributes)?;
+            if !spec.visible_on_create
+                && let Some(hwnd) = window_hwnd(&window)
+            {
+                styles::disable_non_client_rendering(HWND(hwnd as *mut _));
+            }
+            Ok(register_window(window, None, None))
         })
         .ok_or(PlatformError::Unavailable("active event loop"))?
     }
@@ -452,6 +487,72 @@ impl WindowSystem for WindowsWindowSystem {
 
     fn set_minimized(&self, id: WindowId, minimized: bool) {
         let _ = with_window(id, |window| window.set_minimized(minimized));
+    }
+
+    fn bring_to_front(&self, id: WindowId) -> bool {
+        let Some(window) = get_window(id) else {
+            return false;
+        };
+        let Some(hwnd) = window_hwnd(&window).map(|hwnd| HWND(hwnd as *mut _)) else {
+            return false;
+        };
+        // SAFETY: hwnd belongs to a live window created on this event-loop thread. All calls
+        // below are synchronous window-management operations; the temporary input attachment is
+        // always released before returning.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            // The overlay usually owns the foreground when its settings gear is clicked, but
+            // Windows' foreground lock can reject a plain SetForegroundWindow from a background
+            // process. Join the current foreground thread's input queue just for the activation.
+            let foreground = GetForegroundWindow();
+            let current = GetCurrentThreadId();
+            let foreground_thread = if foreground.0.is_null() || foreground == hwnd {
+                0
+            } else {
+                GetWindowThreadProcessId(foreground, None)
+            };
+            let attached = foreground_thread != 0
+                && foreground_thread != current
+                && AttachThreadInput(current, foreground_thread, true).as_bool();
+            let _ = BringWindowToTop(hwnd);
+            let positioned = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+            .is_ok();
+            let activated = SetForegroundWindow(hwnd).as_bool();
+            if attached {
+                let _ = AttachThreadInput(current, foreground_thread, false);
+            }
+            // A settings window is an ordinary app window, not an always-on-top overlay.
+            let raised = positioned
+                && SetWindowPos(
+                    hwnd,
+                    Some(windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+                .is_ok();
+            let ok = GetForegroundWindow() == hwnd;
+            if !ok || !raised {
+                log::warn!(
+                    "Window activation was not fully accepted (foreground={ok}, raised={raised}, requested={activated})"
+                );
+            }
+            ok
+        }
     }
 
     fn set_maximized(&self, id: WindowId, maximized: bool) {
@@ -579,18 +680,83 @@ impl WindowSystem for WindowsWindowSystem {
     }
 
     fn set_text_input(&self, id: WindowId, area: Option<winisland_platform::Rect>) {
-        let _ = with_window(id, |window| {
-            window.set_ime_allowed(area.is_some());
-            if let Some(area) = area {
-                window.set_ime_cursor_area(
-                    PhysicalPosition::new(area.left, area.top),
-                    PhysicalSize::new(
-                        (area.right - area.left).max(1) as u32,
-                        (area.bottom - area.top).max(1) as u32,
-                    ),
-                );
-            }
+        let is_overlay = WINDOWS.with(|windows| {
+            windows
+                .borrow()
+                .get(&id)
+                .is_some_and(|record| record.input.is_some())
         });
+        if !is_overlay {
+            let _ = with_window(id, |window| {
+                window.set_ime_allowed(area.is_some());
+                if let Some(area) = area {
+                    window.set_ime_cursor_area(
+                        PhysicalPosition::new(area.left, area.top),
+                        PhysicalSize::new(
+                            (area.right - area.left).max(1) as u32,
+                            (area.bottom - area.top).max(1) as u32,
+                        ),
+                    );
+                }
+            });
+            return;
+        }
+        let Some(area) = area else {
+            if let Some(edit) = native_text_input(id) {
+                text_input::hide(edit);
+            }
+            return;
+        };
+        let mut hwnd = native_text_input(id);
+        if hwnd.is_none() {
+            let Some(owner) = get_window(id).and_then(|window| window_hwnd(&window)) else {
+                return;
+            };
+            // SAFETY: the overlay window handle belongs to a live window on this UI thread.
+            let created = match text_input::NativeTextInput::new(HWND(owner as *mut _)) {
+                Ok(input) => input,
+                Err(error) => {
+                    log::warn!("Native text input creation failed: {error}");
+                    return;
+                }
+            };
+            hwnd = Some(created.hwnd());
+            WINDOWS.with(|windows| {
+                if let Some(record) = windows.borrow_mut().get_mut(&id) {
+                    record.text_input = Some(created);
+                }
+            });
+        }
+        let Some(edit) = hwnd else { return };
+        if let Some(input_window) = get_input_window(id) {
+            input_window.set_ime_allowed(false);
+        }
+        if let Some(area) = screen_text_input_area(id, area) {
+            text_input::show(edit, area);
+        }
+    }
+
+    fn update_text_input_area(&self, id: WindowId, area: winisland_platform::Rect) {
+        if let Some(edit) = native_text_input(id)
+            && let Some(area) = screen_text_input_area(id, area)
+        {
+            text_input::move_to(edit, area);
+        }
+    }
+
+    fn text_input_state(&self, id: WindowId) -> Option<TextInputState> {
+        Some(text_input::state(native_text_input(id)?))
+    }
+
+    fn take_text_input_action(&self, id: WindowId) -> Option<TextInputAction> {
+        native_text_input(id)?;
+        text_input::take_action()
+    }
+
+    fn set_text_input_text(&self, id: WindowId, text: &str) {
+        if let Some(edit) = native_text_input(id) {
+            text_input::set_text(edit, text);
+        }
     }
 
     fn set_titlebar_theme(&self, id: WindowId, is_light: bool) {

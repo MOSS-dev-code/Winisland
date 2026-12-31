@@ -123,6 +123,7 @@ impl SettingsApp {
                 logical_size: LogicalWindowSize::new(WIN_W as f64, WIN_H as f64),
                 monitor: self.target_monitor.as_ref().map(MonitorRef::id),
                 resizable: true,
+                visible_on_create: false,
             })
             .expect("Settings window creation failed");
         let window_ref = WindowRef(id);
@@ -160,6 +161,7 @@ impl SettingsApp {
         self.next_frame_deadline = Instant::now();
         self.update_theme();
         self.update_detected_apps();
+        self.draw(renderer);
     }
 
     pub(crate) fn invalidate_renderer_target(&mut self) {
@@ -185,6 +187,11 @@ impl SettingsApp {
                 .map_err(|error| error.to_string())?,
         );
         window.request_redraw();
+        if !crate::platform::window().is_visible(window.id()) {
+            // A hidden window does not receive a paint-triggered redraw, so recovery must present
+            // the first frame before the staged reveal can show it.
+            self.draw(renderer);
+        }
         Ok(())
     }
 
@@ -307,7 +314,12 @@ impl SettingsApp {
     pub(crate) fn bring_to_front(&self) {
         if let Some(window) = &self.window {
             window.set_minimized(false);
-            let _ = crate::platform::display().bring_foreign_window_to_front("WinIsland Settings");
+            window.set_visible(true);
+            if !window.bring_to_front() {
+                log::warn!(
+                    "Settings window could not be activated; it may remain behind the foreground app"
+                );
+            }
             window.request_redraw();
         }
     }

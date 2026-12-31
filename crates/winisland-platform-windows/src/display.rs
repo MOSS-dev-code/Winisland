@@ -80,6 +80,24 @@ impl DisplayProvider for WindowsDisplay {
         unsafe { GetCursorInfo(&mut info) }.is_ok() && info.flags.0 == 0
     }
 
+    fn foreground_process(&self) -> Option<String> {
+        // SAFETY: The window handle is used only for a synchronous query, the process id is a
+        // writable output, and the process handle returned by `process::open` is owned by its guard.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return None;
+            }
+            let mut process_id = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut process_id));
+            if process_id == 0 || process_id == std::process::id() {
+                return None;
+            }
+            let process = crate::process::open(process_id)?;
+            crate::process::executable_name(*process)
+        }
+    }
+
     fn start_brightness_feed(
         &self,
     ) -> Result<Box<dyn winisland_platform::BrightnessFeed>, PlatformError> {

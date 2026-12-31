@@ -10,7 +10,8 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(feature = "lingosoul")]
 use winisland_core::assistant::ModelState;
 pub use winisland_core::assistant::{
-    AssistantCommand, AssistantSnapshot, AssistantState, ChatMessage, VoiceprintStatus,
+    AssistantCommand, AssistantMode, AssistantProgress, AssistantSnapshot, AssistantState,
+    ChatMessage, VoiceprintStatus,
 };
 use winisland_core::assistant::{AssistantInput, AssistantStatus, ChatAttachment};
 
@@ -32,6 +33,8 @@ struct Shared {
     requests: Mutex<Vec<AssistantRequest>>,
     replies: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     chat: Mutex<Chat>,
+    voice_transcripts: Mutex<Vec<String>>,
+    progress: Mutex<Option<AssistantProgress>>,
     input: Mutex<Option<mpsc::UnboundedSender<AssistantInput>>>,
     status: Mutex<AssistantStatus>,
     status_revision: AtomicU64,
@@ -93,6 +96,16 @@ pub struct AssistantLink {
 
 impl AssistantLink {
     pub fn start() -> Self {
+        #[cfg(feature = "lingosoul")]
+        let mode =
+            winisland_lingosoul::Settings::load(&crate::core::lingosoul_config::config_path())
+                .map(|settings| settings.assistant.default_mode)
+                .unwrap_or_default();
+        #[cfg(not(feature = "lingosoul"))]
+        let mode = AssistantMode::default();
+        if let Ok(mut snapshot) = SHARED.snapshot.lock() {
+            snapshot.mode = mode;
+        }
         Self {
             shared: Arc::clone(&SHARED),
             #[cfg(feature = "lingosoul")]
@@ -157,8 +170,30 @@ impl AssistantLink {
             .unwrap_or_default()
     }
 
+    pub fn take_voice_transcripts(&self) -> Vec<String> {
+        self.shared
+            .voice_transcripts
+            .lock()
+            .map(|mut transcripts| std::mem::take(&mut *transcripts))
+            .unwrap_or_default()
+    }
+
+    pub fn progress(&self) -> Option<AssistantProgress> {
+        self.shared
+            .progress
+            .lock()
+            .ok()
+            .and_then(|progress| progress.clone())
+    }
+
     pub fn ask(&self, text: &str, attachments: &[ChatAttachment]) -> bool {
         self.shared.send(AssistantInput::Ask {
+            text: text.to_owned(),
+            attachments: attachments.to_vec(),
+        })
+    }
+    pub fn ask_voice(&self, text: &str, attachments: &[ChatAttachment]) -> bool {
+        self.shared.send(AssistantInput::AskVoice {
             text: text.to_owned(),
             attachments: attachments.to_vec(),
         })
@@ -174,6 +209,9 @@ impl AssistantLink {
     }
     pub fn set_panel_open(&self, open: bool) -> bool {
         self.shared.send(AssistantInput::Panel(open))
+    }
+    pub fn set_mode(&self, mode: AssistantMode) -> bool {
+        self.shared.send(AssistantInput::SetMode(mode))
     }
     pub fn set_retention(&self, days: u64) -> bool {
         self.shared.send(AssistantInput::Retention(days))
@@ -304,6 +342,9 @@ impl AssistantLink {
         if let Ok(mut commands) = self.shared.commands.lock() {
             commands.clear();
         }
+        if let Ok(mut progress) = self.shared.progress.lock() {
+            *progress = None;
+        }
         if let Ok(mut snapshot) = self.shared.snapshot.lock() {
             *snapshot = AssistantSnapshot::default();
         }
@@ -348,8 +389,6 @@ struct ComputerUseSession {
     handles: HashMap<String, String>,
     allowed: HashSet<String>,
     denied: HashSet<String>,
-    system_input: bool,
-    system_input_denied: bool,
 }
 
 #[cfg(feature = "lingosoul")]
@@ -385,6 +424,15 @@ impl winisland_lingosoul::Host for Bridge {
                 if let Ok(mut snapshot) = self.shared.snapshot.lock() {
                     *snapshot = value;
                 }
+                if self
+                    .shared
+                    .snapshot
+                    .lock()
+                    .is_ok_and(|snapshot| snapshot.state != AssistantState::Searching)
+                    && let Ok(mut progress) = self.shared.progress.lock()
+                {
+                    *progress = None;
+                }
             }
             Event::Command(command) => {
                 if let Ok(mut commands) = self.shared.commands.lock() {
@@ -404,6 +452,29 @@ impl winisland_lingosoul::Host for Bridge {
                         status.error = None;
                     }
                 });
+            }
+            Event::VoiceTranscript(text) => {
+                if let Ok(mut transcripts) = self.shared.voice_transcripts.lock() {
+                    transcripts.push(text);
+                }
+            }
+            Event::Progress(progress) => {
+                let accepted = if let Ok(mut snapshot) = self.shared.snapshot.lock() {
+                    if matches!(
+                        snapshot.state,
+                        AssistantState::Thinking | AssistantState::Searching
+                    ) {
+                        snapshot.state = AssistantState::Searching;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if accepted && let Ok(mut current) = self.shared.progress.lock() {
+                    *current = Some(progress);
+                }
             }
             Event::Models(models) => {
                 let ready = models == ModelState::Ready;
@@ -436,6 +507,9 @@ impl winisland_lingosoul::Host for Bridge {
             Event::Stopped => {
                 if let Ok(mut input) = self.shared.input.lock() {
                     *input = None;
+                }
+                if let Ok(mut progress) = self.shared.progress.lock() {
+                    *progress = None;
                 }
                 self.shared.update_status(|status| {
                     status.enabled = false;
@@ -614,6 +688,22 @@ impl winisland_lingosoul::Host for Bridge {
     }
 
     fn computer_use(&self, method: &str, params: Value) -> Result<Value, String> {
+        let mouse_operation = matches!(
+            method,
+            "click" | "mouseMove" | "toggleMouse" | "drag" | "scroll"
+        );
+        if method == "scroll"
+            || (mouse_operation
+                && params
+                    .get("useSystemInput")
+                    .and_then(Value::as_bool)
+                    .is_some_and(|value| value))
+        {
+            return Err(
+                "Real system mouse input is unavailable to the assistant. Use UI Automation element actions or background mouse input instead; system keyboard input remains available for keyboard actions."
+                    .into(),
+            );
+        }
         if !matches!(
             method,
             "getCapabilities" | "listApps" | "findApps" | "getApp"
@@ -727,42 +817,6 @@ impl winisland_lingosoul::Host for Bridge {
             }
             return Ok(Value::Object(public));
         }
-        let needs_system_input = method == "scroll"
-            || params
-                .get("useSystemInput")
-                .and_then(Value::as_bool)
-                .is_some_and(|value| value);
-        if needs_system_input {
-            let (approved, denied) = self
-                .computer_use
-                .lock()
-                .map(|session| (session.system_input, session.system_input_denied))
-                .unwrap_or((false, false));
-            if denied {
-                return Err(
-                    "The user denied system mouse and keyboard access in this assistant session"
-                        .into(),
-                );
-            }
-            if !approved {
-                let approved = crate::platform::shell().confirm_information(
-                    &winisland_core::i18n::tr("cua_system_input_title"),
-                    &winisland_core::i18n::tr("cua_system_input_body"),
-                );
-                let mut session = self
-                    .computer_use
-                    .lock()
-                    .map_err(|_| "Computer Use session state is unavailable")?;
-                if !approved {
-                    session.system_input_denied = true;
-                    return Err(
-                        "The user denied system mouse and keyboard access in this assistant session"
-                            .into(),
-                    );
-                }
-                session.system_input = true;
-            }
-        }
         let result = cua_request(method, params);
         if let Err(error) = &result {
             self.computer_use_failed(error);
@@ -784,6 +838,9 @@ impl winisland_lingosoul::Host for Bridge {
             .lock()
             .map(|session| session.handles.keys().cloned().collect::<HashSet<_>>())
             .unwrap_or_default();
+        if approved.is_empty() {
+            return None;
+        }
         let raw = match crate::platform::computer_use().take_window_activity() {
             Ok(raw) => raw,
             Err(error) => {

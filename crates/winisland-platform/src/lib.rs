@@ -31,4 +31,6 @@ pub use metrics::SystemMetrics;
 pub use notify::{NotificationFeed, NotificationProvider};
 pub use shell::{InstanceLock, MediaKey, ShellIntegration};
 pub use values::*;
-pub use window::{NativeSurface, SURFACE_TAG_WIN32_HWND, WindowSystem};
+pub use window::{
+    NativeSurface, SURFACE_TAG_WIN32_HWND, TextInputAction, TextInputState, WindowSystem,
+};

@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use tokio::sync::watch;
 use winisland_platform::{
-    MediaSessionHandle, PlatformError, ThumbnailError, Timeline, TimelineDurationSource, TrackInfo,
+    MediaPlaybackMode, MediaSessionHandle, PlatformError, ThumbnailError, Timeline,
+    TimelineDurationSource, TrackInfo,
 };
 
 use super::{LyricsFetchConfig, LyricsFetchRequest, MediaInfo, spawn_lyrics_fetch};
@@ -321,6 +322,8 @@ struct FetchedMediaState<'a> {
     is_playing: bool,
     timeline: TimelineSnapshot,
     seekable: bool,
+    playback_mode: MediaPlaybackMode,
+    playback_mode_supported: bool,
 }
 
 struct QueuedThumbnailRequest {
@@ -355,6 +358,8 @@ pub(super) fn fetch_properties(
     let metadata = session.track()?;
     let is_playing = session.playback()?;
     let seekable = session.controls().seek;
+    let reported_mode = session.playback_mode();
+    let playback_mode = reported_mode.unwrap_or_default();
     let source_app_id = session
         .source_app_id()
         .ok_or(PlatformError::Unavailable("media source"))?;
@@ -382,9 +387,21 @@ pub(super) fn fetch_properties(
         is_playing,
         timeline,
         seekable,
+        playback_mode,
+        playback_mode_supported: reported_mode.is_some(),
     };
     let mut requests = PendingMediaRequests::default();
-    info_tx.send_if_modified(|info| update_media_info(info, &update, &mut requests));
+    let previous_mode = {
+        let info = info_tx.borrow();
+        (info.playback_mode, info.playback_mode_supported)
+    };
+    let changed = info_tx.send_if_modified(|info| update_media_info(info, &update, &mut requests));
+    if changed && {
+        let info = info_tx.borrow();
+        (info.playback_mode, info.playback_mode_supported) != previous_mode
+    } {
+        crate::platform::wake();
+    }
 
     if let Some(request) = requests.thumbnail
         && let Some(thumbnail_fetcher) = thumbnail_fetcher
@@ -440,6 +457,12 @@ fn update_media_info(
     let seekable_changed = info.seekable != update.seekable;
     info.seekable = update.seekable;
     changed |= seekable_changed;
+    let playback_mode_changed = info.playback_mode != update.playback_mode;
+    info.playback_mode = update.playback_mode;
+    changed |= playback_mode_changed;
+    let mode_support_changed = info.playback_mode_supported != update.playback_mode_supported;
+    info.playback_mode_supported = update.playback_mode_supported;
+    changed |= mode_support_changed;
 
     changed |= sync_timeline(info, update, track_changed);
     changed |= update_playback_state(info, update, track_changed);

@@ -7,17 +7,19 @@ use winisland_core::config::AppConfig;
 use winisland_core::context::ActivityContent;
 use winisland_core::physics::Spring;
 use winisland_platform::{
-    InputState, Key, MouseButton, MouseWheelDelta, PlatformEvent, TouchPhase,
+    InputState, MouseButton, MouseWheelDelta, PlatformEvent, TextInputAction, TouchPhase,
 };
-use winisland_plugin_api::{COMMAND_ENABLED, MOD_CONTROL};
+use winisland_plugin_api::COMMAND_ENABLED;
 use winisland_render::{Point, Rect};
 
 use super::App;
-use crate::core::assistant::{AssistantCommand, AssistantLink, AssistantRequest, AssistantState};
+use crate::core::assistant::{
+    AssistantCommand, AssistantLink, AssistantProgress, AssistantRequest, AssistantState,
+};
 use crate::platform::WindowRef;
 use crate::plugin::inventory::InstalledPlugin;
-use crate::ui::island::LingoSoulStyle;
 use crate::ui::island::multitask::activities::AssistantActivity;
+use crate::ui::island::{LingoSoulDotsExit, LingoSoulStyle};
 use crate::ui::lingosoul_chat::{ChatHit, ChatPanel};
 use crate::ui::typewriter::Typewriter;
 
@@ -26,6 +28,9 @@ const DROP_ASPECT: f32 = 1.29;
 const DROP_RADIUS: f32 = 0.5;
 const DROP_SWELL: f32 = 0.07;
 const THINKING_WIDTH: f32 = 1.55;
+/// The search-state capsule matches the copied-link prompt's target geometry.
+const SEARCH_MIN_WIDTH: f32 = 320.0;
+const SEARCH_MIN_HEIGHT: f32 = 62.0;
 const GLASS_WAIT: Duration = Duration::from_millis(600);
 const WAVE_FADE: f32 = 0.5;
 const WAVE_INTRO: f32 = 0.65;
@@ -41,16 +46,70 @@ const PANEL_PULL_SPRING: (f32, f32) = (0.3, 0.5);
 /// Share of the way to the panel size a downward drag can stretch the island before release.
 const PULL_STRETCH: f32 = 0.3;
 const PLUGIN_CALL_TIMEOUT: Duration = Duration::from_secs(25);
-const MAX_PASTE: usize = 4000;
 /// A second tap within this window counts as a double tap.
 const DOUBLE_TAP: Duration = Duration::from_millis(320);
 const HOLD_TO_TALK: Duration = Duration::from_millis(600);
+/// Answer entrance: the dots finish orbiting, shrink away, and leave the reply
+/// springs a short head start so the outer frame visibly transforms first.
+const ANSWER_CONVERGE_SECONDS: f32 = 0.62;
+const ANSWER_SHRINK_SECONDS: f32 = 0.24;
+const ANSWER_REPLY_DELAY: f32 = 0.14;
 /// Synthetic command id for the hotkey that opens the chat panel.
 pub(super) const CHAT_COMMAND: u64 = u64::MAX;
 
 enum ReplyPresentation {
     Compact(Typewriter),
     Dialog,
+}
+
+#[derive(Clone, Copy)]
+enum AnswerIntroSource {
+    Thinking,
+    Searching,
+}
+
+impl AnswerIntroSource {
+    fn from_state(state: AssistantState) -> Option<Self> {
+        match state {
+            AssistantState::Thinking => Some(Self::Thinking),
+            AssistantState::Searching => Some(Self::Searching),
+            _ => None,
+        }
+    }
+}
+
+/// The answer's entrance from an orbital indicator. It keeps the source capsule
+/// alive while the dots converge and shrink, then hands the frame to its reply
+/// springs before any reply text is allowed out.
+struct AnswerIntro {
+    source: AnswerIntroSource,
+    elapsed: f32,
+}
+
+impl AnswerIntro {
+    fn new(source: AnswerIntroSource) -> Self {
+        Self {
+            source,
+            elapsed: 0.0,
+        }
+    }
+
+    fn dots_done(&self) -> bool {
+        self.elapsed >= ANSWER_CONVERGE_SECONDS + ANSWER_SHRINK_SECONDS
+    }
+
+    fn reply_allowed(&self) -> bool {
+        self.elapsed >= ANSWER_CONVERGE_SECONDS + ANSWER_SHRINK_SECONDS + ANSWER_REPLY_DELAY
+    }
+
+    fn dots_exit(&self) -> LingoSoulDotsExit {
+        LingoSoulDotsExit {
+            search: matches!(self.source, AnswerIntroSource::Searching),
+            converge: (self.elapsed / ANSWER_CONVERGE_SECONDS).clamp(0.0, 1.0),
+            shrink: ((self.elapsed - ANSWER_CONVERGE_SECONDS) / ANSWER_SHRINK_SECONDS)
+                .clamp(0.0, 1.0),
+        }
+    }
 }
 
 pub(super) struct LingoSoulView {
@@ -74,12 +133,14 @@ pub(super) struct LingoSoulView {
     pitch: f32,
     drop: Spring,
     dots_alpha: Spring,
+    search: Spring,
     cover: Spring,
     darken: Spring,
     reply: Spring,
     beam: Spring,
     panel: Spring,
     panel_open: bool,
+    reply_intro: Option<AnswerIntro>,
     /// How far the compact island is being dragged down towards the panel, in pixels.
     pull: f32,
     /// `is_active` as of the last `activity_changed`.
@@ -87,7 +148,6 @@ pub(super) struct LingoSoulView {
     chat: ChatPanel,
     window_extended: bool,
     screen_h: f32,
-    ctrl: bool,
     plugin_calls: Vec<(u64, u64, Instant)>,
     hold: Option<(Instant, Point)>,
     hold_fired: bool,
@@ -104,6 +164,7 @@ pub(super) struct LingoSoulView {
     phase: f32,
     dots: f32,
     unit: f32,
+    progress: Option<AssistantProgress>,
 }
 
 fn is_drop(state: AssistantState) -> bool {
@@ -138,18 +199,19 @@ impl LingoSoulView {
             pitch: 0.0,
             drop: Spring::new(0.0),
             dots_alpha: Spring::new(0.0),
+            search: Spring::new(0.0),
             cover: Spring::new(0.0),
             darken: Spring::new(1.0),
             reply: Spring::new(0.0),
             beam: Spring::new(0.0),
             panel: Spring::new(0.0),
             panel_open: false,
+            reply_intro: None,
             pull: 0.0,
             was_active: false,
             chat: ChatPanel::default(),
             window_extended: false,
             screen_h: 0.0,
-            ctrl: false,
             plugin_calls: Vec::new(),
             hold: None,
             hold_fired: false,
@@ -166,6 +228,7 @@ impl LingoSoulView {
             phase: 0.0,
             dots: 0.0,
             unit: 0.0,
+            progress: None,
         }
     }
 
@@ -202,6 +265,7 @@ impl LingoSoulView {
     fn open_panel(&mut self) {
         self.parked = None;
         self.panel_open = true;
+        self.chat.mode_menu_open = false;
         self.chat.scroll_to_end();
         self.link.set_panel_open(true);
     }
@@ -209,11 +273,15 @@ impl LingoSoulView {
     fn close_panel(&mut self) {
         self.parked = matches!(
             self.raw,
-            AssistantState::Listening | AssistantState::Thinking | AssistantState::Speaking
+            AssistantState::Listening
+                | AssistantState::Thinking
+                | AssistantState::Searching
+                | AssistantState::Speaking
         )
         .then(Instant::now);
         self.panel_open = false;
         self.chat.focused = false;
+        self.chat.mode_menu_open = false;
         self.chat.cancel_typing();
         self.link.set_panel_open(false);
     }
@@ -264,7 +332,21 @@ impl LingoSoulView {
                 AssistantCommand::OpenChat => self.open_panel(),
             }
         }
-        let snapshot = self.link.snapshot();
+        let mut snapshot = self.link.snapshot();
+        let progress = self.link.progress();
+        if snapshot.state == AssistantState::Thinking && progress.is_some() {
+            snapshot.state = AssistantState::Searching;
+        }
+        let searching_intro = self
+            .reply_intro
+            .as_ref()
+            .is_some_and(|intro| matches!(intro.source, AnswerIntroSource::Searching));
+        if progress.is_some() {
+            self.progress = progress;
+        } else if self.search.value <= 0.001 && !searching_intro {
+            // Keep the last live stage while the search capsule fades into the reply bubble.
+            self.progress = None;
+        }
         let previous_raw = self.raw;
         if snapshot.state == AssistantState::Listening && self.raw != AssistantState::Listening {
             self.parked = None;
@@ -288,13 +370,19 @@ impl LingoSoulView {
         }
         self.chat.connected = link.is_connected();
         self.chat.voice = link.voice_available();
-        self.chat.thinking = self.panel_open && self.raw == AssistantState::Thinking;
+        self.chat.mode = snapshot.mode;
+        self.chat.thinking = self.panel_open
+            && matches!(
+                self.raw,
+                AssistantState::Thinking | AssistantState::Searching
+            );
         self.chat.listening = self.panel_open && is_drop(self.raw);
         self.chat.level = if self.chat.listening {
             snapshot.level
         } else {
             0.0
         };
+        let previous_state = self.state;
         let blocked = is_drop(self.requested) && !is_drop(self.state) && !self.is_warm();
         if blocked {
             let since = *self.waiting_since.get_or_insert_with(Instant::now);
@@ -323,6 +411,11 @@ impl LingoSoulView {
                 self.reply_presentation = Some(ReplyPresentation::Compact(Typewriter::new(total)));
                 self.presented_reply = self.reply_generation;
                 self.pending_panel_reply = None;
+                if let Some(source) = AnswerIntroSource::from_state(previous_state) {
+                    self.reply_intro = Some(AnswerIntro::new(source));
+                    self.reply.value = 0.0;
+                    self.reply.velocity = 0.0;
+                }
             } else {
                 self.reply_presentation = Some(ReplyPresentation::Dialog);
                 self.presented_reply = self.reply_generation;
@@ -338,6 +431,15 @@ impl LingoSoulView {
         if matches!(self.reply_presentation, Some(ReplyPresentation::Dialog)) && !self.panel_open {
             self.state = AssistantState::Idle;
             self.requested = AssistantState::Idle;
+        }
+        if !matches!(self.state, AssistantState::Replying)
+            || self.panel_open
+            || !matches!(self.reply_presentation, Some(ReplyPresentation::Compact(_)))
+        {
+            self.reply_intro = None;
+        }
+        if let Some(intro) = &mut self.reply_intro {
+            intro.elapsed += seconds;
         }
 
         let beam = self.state == AssistantState::Replying && snapshot.listening && !self.panel_open;
@@ -374,9 +476,27 @@ impl LingoSoulView {
         self.drop.update_dt(drop, 0.16, 0.7, dt);
         self.drop.settle(drop, 0.001, 0.001);
         let thinking = self.state == AssistantState::Thinking && !self.panel_open;
-        let (dots, stiffness) = if thinking { (1.0, 0.06) } else { (0.0, 0.3) };
+        let thinking_exit = self.reply_intro.as_ref().is_some_and(|intro| {
+            matches!(intro.source, AnswerIntroSource::Thinking) && !intro.dots_done()
+        });
+        let (dots, stiffness) = if thinking {
+            (1.0, 0.06)
+        } else if thinking_exit {
+            (1.0, 0.3)
+        } else {
+            (0.0, 0.3)
+        };
         self.dots_alpha.update_dt(dots, stiffness, 0.5, dt);
         self.dots_alpha.settle(dots, 0.001, 0.001);
+        let searching = self.state == AssistantState::Searching && !self.panel_open;
+        self.search.update_dt(
+            if searching { 1.0 } else { 0.0 },
+            if searching { 0.08 } else { 0.25 },
+            0.62,
+            dt,
+        );
+        self.search
+            .settle(if searching { 1.0 } else { 0.0 }, 0.001, 0.001);
         let cover = if self.state == AssistantState::Idle && !self.panel_open {
             0.0
         } else {
@@ -388,7 +508,15 @@ impl LingoSoulView {
         self.darken.update_dt(darken, 0.6, 0.4, dt);
         self.darken.settle(darken, 0.001, 0.001);
         let compact_reply = matches!(self.reply_presentation, Some(ReplyPresentation::Compact(_)));
-        let reply = if compact_reply && self.state == AssistantState::Replying && !self.panel_open {
+        let reply_waiting = self
+            .reply_intro
+            .as_ref()
+            .is_some_and(|intro| !intro.reply_allowed());
+        let reply = if compact_reply
+            && self.state == AssistantState::Replying
+            && !self.panel_open
+            && !reply_waiting
+        {
             1.0
         } else {
             0.0
@@ -407,6 +535,13 @@ impl LingoSoulView {
         self.panel
             .update_dt(panel, panel_stiffness, panel_damping, dt);
         self.panel.settle(panel, 0.001, 0.001);
+        if self
+            .reply_intro
+            .as_ref()
+            .is_some_and(|intro| intro.reply_allowed() && self.dots_alpha.value.abs() <= 0.001)
+        {
+            self.reply_intro = None;
+        }
 
         if let Some(ReplyPresentation::Compact(typing)) = &mut self.reply_presentation
             && compact_reply
@@ -438,7 +573,9 @@ impl LingoSoulView {
 
         if self.is_animating() {
             self.phase += dt / 60.0 * (1.0 + 2.0 * self.level);
-            self.dots += dt / 60.0;
+            if self.reply_intro.as_ref().is_none_or(AnswerIntro::dots_done) {
+                self.dots += dt / 60.0;
+            }
         }
         timer
     }
@@ -454,6 +591,8 @@ impl LingoSoulView {
             && !self.wants_glass()
             && self.reply.value <= 0.001
             && self.dots_alpha.value <= 0.001
+            && self.search.value <= 0.001
+            && self.reply_intro.is_none()
             && self.beam.value <= 0.001
             && self.cover.value <= 0.001
             && self.wave_fade <= 0.0
@@ -474,7 +613,9 @@ impl LingoSoulView {
         self.hold.is_some()
             || self.needs_backdrop()
             || self.requested != self.state
+            || self.reply_intro.is_some()
             || self.dots_alpha.value > 0.001
+            || self.search.value > 0.001
             || self.beam.value > 0.001
             || self.wave_fade > 0.0
             || self.chat.thinking
@@ -490,6 +631,7 @@ impl LingoSoulView {
             || moving(&self.reply)
             || moving(&self.darken)
             || moving(&self.dots_alpha)
+            || moving(&self.search)
             || moving(&self.beam)
             || moving(&self.panel)
     }
@@ -569,20 +711,22 @@ impl LingoSoulView {
             let radius = crate::ui::lingosoul_chat::PANEL_RADIUS * config.expanded_scale;
             return Some((w, h, radius.min(h * 0.36)));
         }
+        if let Some(source) = self
+            .reply_intro
+            .as_ref()
+            .filter(|intro| !intro.dots_done())
+            .map(|intro| intro.source)
+        {
+            return Some(match source {
+                AnswerIntroSource::Thinking => thinking_size(config, compact_h),
+                AnswerIntroSource::Searching => search_size(config),
+            });
+        }
         match self.state {
             AssistantState::Idle => None,
-            AssistantState::Thinking => Some((
-                config.base_width * config.compact_scale * THINKING_WIDTH,
-                compact_h,
-                compact_h / 2.0,
-            )),
-            AssistantState::Replying => {
-                let scale = config.expanded_scale;
-                let w = config.expanded_width * scale;
-                let layout = crate::ui::island::lingosoul_reply_layout(&self.reply_text, w, scale);
-                let h = layout.height.max(compact_h * 2.6);
-                Some((w, h, lingosoul_card_radius(w, h, scale)))
-            }
+            AssistantState::Thinking => Some(thinking_size(config, compact_h)),
+            AssistantState::Searching => Some(search_size(config)),
+            AssistantState::Replying => Some(reply_size(&self.reply_text, config, compact_h)),
             AssistantState::Listening | AssistantState::Speaking => {
                 let h = compact_h * (DROP_HEIGHT + DROP_SWELL * self.level);
                 Some((h * DROP_ASPECT, h, h * DROP_RADIUS))
@@ -593,20 +737,21 @@ impl LingoSoulView {
     pub(super) fn capture_extent(&self, config: &AppConfig) -> (f32, f32) {
         let unit = self.unit.max(1.0);
         let drop_h = unit * (DROP_HEIGHT + DROP_SWELL);
-        let scale = config.expanded_scale;
-        let card_w = config.expanded_width * scale;
-        let card_h = crate::ui::island::lingosoul_reply_layout(&self.reply_text, card_w, scale)
-            .height
-            .max(unit * 2.6);
+        let (card_w, card_h, _) = reply_size(&self.reply_text, config, unit);
         let panel_h = self.panel_extent(config).unwrap_or(0.0);
+        let (search_w, search_h, _) = search_size(config);
         (
-            (drop_h * DROP_ASPECT).max(card_w),
-            drop_h.max(card_h).max(panel_h),
+            (drop_h * DROP_ASPECT).max(card_w).max(search_w),
+            drop_h.max(card_h).max(panel_h).max(search_h),
         )
     }
 
     pub(super) fn reply_text(&self) -> &str {
         &self.reply_text
+    }
+
+    pub(super) fn progress(&self) -> Option<&AssistantProgress> {
+        self.progress.as_ref()
     }
 
     pub(super) fn chat(&self) -> &ChatPanel {
@@ -621,14 +766,15 @@ impl LingoSoulView {
                     && (self.link.has_messages() || self.raw != AssistantState::Idle)
             })
             .map(|since| match self.raw {
-                AssistantState::Listening | AssistantState::Thinking | AssistantState::Speaking => {
-                    AssistantActivity::Working(
-                        now.saturating_duration_since(since)
-                            .as_secs_f32()
-                            .rem_euclid(1.0)
-                            * 360.0,
-                    )
-                }
+                AssistantState::Listening
+                | AssistantState::Thinking
+                | AssistantState::Searching
+                | AssistantState::Speaking => AssistantActivity::Working(
+                    now.saturating_duration_since(since)
+                        .as_secs_f32()
+                        .rem_euclid(1.0)
+                        * 360.0,
+                ),
                 AssistantState::Idle | AssistantState::Replying => AssistantActivity::Available,
             })
     }
@@ -642,6 +788,8 @@ impl LingoSoulView {
             phase: self.phase,
             dots: self.dots,
             dots_alpha: self.dots_alpha.value.clamp(0.0, 1.0),
+            dots_exit: self.reply_intro.as_ref().map(AnswerIntro::dots_exit),
+            search: self.search.value.clamp(0.0, 1.0),
             cover: self.cover.value.clamp(0.0, 1.0),
             unit: self.unit,
             darken: self.darken.value.clamp(0.0, 1.0),
@@ -821,25 +969,32 @@ impl App {
         self.island_rect(&self.compute_island_layout())
     }
 
+    fn chat_text_input_area(&self) -> Option<winisland_platform::Rect> {
+        let rect = self.chat_island_rect();
+        let (w, h) = self.lingosoul.panel_size(&self.config);
+        let input = self
+            .lingosoul
+            .chat
+            .input_rect(w, h, self.config.expanded_scale);
+        let left = rect.left + (rect.width() - w) * 0.5 + input.left;
+        Some(winisland_platform::Rect {
+            left: left.round() as i32,
+            top: (rect.top + input.top).round() as i32,
+            right: (left + input.width()).round() as i32,
+            bottom: (rect.top + input.top + input.height()).round() as i32,
+        })
+    }
+
     fn set_chat_focus(&mut self, focused: bool) {
         self.lingosoul.chat.focused = focused;
         let Some(window) = self.window else { return };
-        crate::platform::window().set_plugin_input(window.id(), false, focused);
-        let area = focused.then(|| {
-            let rect = self.chat_island_rect();
-            let (w, h) = self.lingosoul.panel_size(&self.config);
-            let input = self
-                .lingosoul
-                .chat
-                .input_rect(w, h, self.config.expanded_scale);
-            let left = rect.left + (rect.width() - w) * 0.5 + input.left;
-            winisland_platform::Rect {
-                left: left as i32,
-                top: (rect.top + input.top) as i32,
-                right: (left + input.width()) as i32,
-                bottom: (rect.top + input.bottom) as i32,
-            }
-        });
+        if !focused {
+            crate::platform::window().set_text_input(window.id(), None);
+            crate::platform::window().set_plugin_input(window.id(), false, false);
+            return;
+        }
+        crate::platform::window().set_plugin_input(window.id(), false, true);
+        let area = self.chat_text_input_area();
         crate::platform::window().set_text_input(window.id(), area);
     }
 
@@ -863,6 +1018,10 @@ impl App {
     }
 
     pub(super) fn open_chat_panel(&mut self) {
+        if self.expanded {
+            self.expanded = false;
+            self.reset_page();
+        }
         if !self.lingosoul.panel_open {
             self.toggle_chat_panel(true);
         }
@@ -999,6 +1158,8 @@ impl App {
         if !wants && self.lingosoul.chat.focused {
             self.set_chat_focus(false);
         }
+        self.sync_chat_text_input();
+        self.send_pending_voice_transcripts();
         if let Some(at) = self.lingosoul.pending_tap
             && at.elapsed() >= DOUBLE_TAP
         {
@@ -1019,6 +1180,83 @@ impl App {
             if self.lingosoul.link.set_retention(days) {
                 self.lingosoul.retention_sent = Some(retention.clone());
             }
+        }
+    }
+
+    /// Mirrors the native editor into the drawn field and handles Enter and Escape from it.
+    fn sync_chat_text_input(&mut self) {
+        let Some(window) = self.window else { return };
+        if !self.lingosoul.chat.focused || !self.lingosoul.panel_open {
+            return;
+        }
+        if let Some(area) = self.chat_text_input_area() {
+            crate::platform::window().update_text_input_area(window.id(), area);
+        }
+        let Some(state) = crate::platform::window().text_input_state(window.id()) else {
+            return;
+        };
+        self.lingosoul
+            .chat
+            .sync_native(&state.text, state.caret, &state.preedit);
+        match crate::platform::window().take_text_input_action(window.id()) {
+            Some(TextInputAction::Submit) => self.submit_chat(None),
+            Some(TextInputAction::Dismiss) => self.toggle_chat_panel(false),
+            None => {}
+        }
+        // Moving focus to the editor sends a synthetic blur for the overlay window. A real
+        // loss of focus is visible here as the editor no longer being the focus window.
+        if self.lingosoul.chat.focused && self.lingosoul.panel_open && !state.focused {
+            self.lingosoul.chat.mode_menu_open = false;
+            self.set_chat_focus(false);
+        }
+    }
+
+    fn send_pending_voice_transcripts(&mut self) {
+        for transcript in self.lingosoul.link.take_voice_transcripts() {
+            if !transcript.trim().is_empty() {
+                self.submit_chat(Some(&transcript));
+            }
+        }
+    }
+
+    /// Sends the current draft and attachments, optionally appending a panel voice transcript.
+    fn submit_chat(&mut self, transcript: Option<&str>) {
+        let voice = transcript.map(str::trim).filter(|text| !text.is_empty());
+        let (message, attachments) = {
+            let chat = &mut self.lingosoul.chat;
+            if voice.is_none() && chat.is_empty_input() && !chat.has_attachments() {
+                return;
+            }
+            let mut message = chat.take_input();
+            if let Some(voice) = voice {
+                if !message.is_empty() {
+                    message.push(' ');
+                }
+                message.push_str(voice);
+            }
+            let attachments = chat.take_attachments();
+            chat.scroll_to_end();
+            (message, attachments)
+        };
+        if message.is_empty() && attachments.is_empty() {
+            return;
+        }
+        let sent = if voice.is_some() {
+            self.lingosoul.link.ask_voice(&message, &attachments)
+        } else {
+            self.lingosoul.link.ask(&message, &attachments)
+        };
+        if !sent {
+            log::warn!("LingoSoul: no assistant to send the message to");
+            self.lingosoul.chat.restore_text(&message);
+            self.lingosoul.chat.restore_attachments(attachments);
+            if let Some(window) = self.window {
+                crate::platform::window().set_text_input_text(window.id(), &message);
+            }
+            return;
+        }
+        if let Some(window) = self.window {
+            crate::platform::window().set_text_input_text(window.id(), "");
         }
     }
 
@@ -1043,13 +1281,14 @@ impl App {
     fn chat_press(&mut self, x: f32, y: f32) -> bool {
         let rect = self.chat_island_rect();
         if !rect.contains(Point::new(x, y)) {
+            self.lingosoul.chat.mode_menu_open = false;
             if self.lingosoul.chat.focused {
                 self.set_chat_focus(false);
             }
             return false;
         }
         if !self.lingosoul.panel_open {
-            self.toggle_chat_panel(true);
+            self.open_chat_panel();
             return true;
         }
         let (w, h) = self.lingosoul.panel_size(&self.config);
@@ -1065,6 +1304,25 @@ impl App {
             }
             ChatHit::Input => self.set_chat_focus(true),
             ChatHit::Attach => self.pick_chat_attachments(),
+            ChatHit::Mode => {
+                self.lingosoul.chat.mode_menu_open = !self.lingosoul.chat.mode_menu_open;
+                // Pressing the overlay moves foreground focus from the layered editor to the
+                // input window. Put it back so the next frame does not mistake this click for
+                // leaving the chat and immediately close the menu it just opened.
+                if self.lingosoul.chat.focused {
+                    self.set_chat_focus(true);
+                }
+            }
+            ChatHit::ModeOption(next) => {
+                self.lingosoul.chat.mode_menu_open = false;
+                if self.lingosoul.chat.focused {
+                    self.set_chat_focus(true);
+                }
+                if next != self.lingosoul.chat.mode && !self.lingosoul.link.set_mode(next) {
+                    log::warn!("LingoSoul: cannot switch to {} mode", next.label());
+                }
+            }
+            ChatHit::DismissMode => self.lingosoul.chat.mode_menu_open = false,
             ChatHit::RemoveAttachment(index) => {
                 self.lingosoul.chat.remove_attachment(index);
             }
@@ -1081,44 +1339,6 @@ impl App {
             ChatHit::Panel => {}
         }
         true
-    }
-
-    fn chat_key(&mut self, key: &Key, text: Option<&str>) {
-        let chat = &mut self.lingosoul.chat;
-        match key {
-            Key::Enter => {
-                if !chat.is_empty_input() || chat.has_attachments() {
-                    let message = chat.take_input();
-                    let attachments = chat.take_attachments();
-                    chat.scroll_to_end();
-                    if !self.lingosoul.link.ask(&message, &attachments) {
-                        log::warn!("LingoSoul: no assistant to send the message to");
-                    }
-                }
-            }
-            Key::Escape => self.toggle_chat_panel(false),
-            Key::Backspace => chat.backspace(),
-            Key::Delete => chat.delete(),
-            Key::ArrowLeft => chat.move_caret(false),
-            Key::ArrowRight => chat.move_caret(true),
-            Key::ArrowUp => chat.scroll_by(1.0),
-            Key::ArrowDown => chat.scroll_by(-1.0),
-            Key::Character(value) if self.lingosoul.ctrl => match value.to_lowercase().as_str() {
-                "v" => {
-                    if let Some(pasted) = crate::platform::shell().clipboard_text(MAX_PASTE) {
-                        chat.insert(&pasted.replace(['\r', '\n'], " "));
-                    }
-                }
-                "a" => chat.caret_to(true),
-                _ => {}
-            },
-            Key::Character(value) => chat.insert(text.unwrap_or(value)),
-            _ => {
-                if let Some(text) = text {
-                    chat.insert(text);
-                }
-            }
-        }
     }
 
     /// Taps on the island while it listens: one tap stops the exchange, two switch to typing.
@@ -1183,7 +1403,6 @@ impl App {
             let (px, py) = crate::utils::mouse::get_global_cursor_pos();
             ((px - self.geom.win_x) as f32, (py - self.geom.win_y) as f32)
         };
-        let focused = self.lingosoul.chat.focused && self.lingosoul.panel_open;
         let consumed = match event {
             PlatformEvent::MouseInput {
                 state: InputState::Pressed,
@@ -1212,6 +1431,10 @@ impl App {
                 if !self.chat_island_rect().contains(Point::new(x, y)) {
                     return false;
                 }
+                if self.lingosoul.chat.mode_menu_open {
+                    self.lingosoul.chat.mode_menu_open = false;
+                    return true;
+                }
                 let lines = match delta {
                     MouseWheelDelta::Lines { y, .. } => *y,
                     MouseWheelDelta::Pixels { y, .. } => {
@@ -1220,30 +1443,6 @@ impl App {
                 };
                 self.lingosoul.chat.scroll_by(lines);
                 true
-            }
-            PlatformEvent::ModifiersChanged { modifiers, .. } => {
-                self.lingosoul.ctrl = modifiers & MOD_CONTROL != 0;
-                false
-            }
-            PlatformEvent::KeyInput {
-                key, state, text, ..
-            } if focused => {
-                if *state == InputState::Pressed {
-                    self.chat_key(key, text.as_deref());
-                }
-                true
-            }
-            PlatformEvent::ImeCommit { text, .. } if focused => {
-                self.lingosoul.chat.insert(text);
-                true
-            }
-            PlatformEvent::ImeComposition { text, .. } if focused => {
-                self.lingosoul.chat.set_preedit(text);
-                true
-            }
-            PlatformEvent::Focused { focused: false, .. } if focused => {
-                self.set_chat_focus(false);
-                false
             }
             _ => false,
         };
@@ -1340,6 +1539,28 @@ impl App {
 
 pub(super) fn lingosoul_card_radius(w: f32, h: f32, scale: f32) -> f32 {
     crate::utils::shape::expanded_island_radius(w, h, scale).min(h * 0.36)
+}
+
+fn thinking_size(config: &AppConfig, compact_h: f32) -> (f32, f32, f32) {
+    (
+        config.base_width * config.compact_scale * THINKING_WIDTH,
+        compact_h,
+        compact_h / 2.0,
+    )
+}
+
+fn search_size(config: &AppConfig) -> (f32, f32, f32) {
+    let w = config.base_width.max(SEARCH_MIN_WIDTH) * config.compact_scale;
+    let h = config.base_height.max(SEARCH_MIN_HEIGHT) * config.compact_scale;
+    (w, h, h / 2.0)
+}
+
+fn reply_size(text: &str, config: &AppConfig, compact_h: f32) -> (f32, f32, f32) {
+    let scale = config.expanded_scale;
+    let w = config.expanded_width * scale;
+    let layout = crate::ui::island::lingosoul_reply_layout(text, w, scale);
+    let h = layout.height.max(compact_h * 2.6);
+    (w, h, lingosoul_card_radius(w, h, scale))
 }
 
 /// How long a held-back reply card stays up, matching the agent's own timing.

@@ -40,11 +40,15 @@ impl App {
                 return true;
             }
         }
-        if music_view::output_button_rect(ox, oy, w, scale).contains(point) {
-            if panel != AudioPanel::Outputs {
-                self.audio_outputs.refresh();
+        if music_view::left_button_rect(ox, oy, w, scale).contains(point) {
+            match panel {
+                AudioPanel::None => self.cycle_playback_mode(),
+                AudioPanel::Volume => {
+                    self.audio_outputs.refresh();
+                    music_view::toggle_audio_panel(AudioPanel::Outputs);
+                }
+                AudioPanel::Outputs => music_view::toggle_audio_panel(AudioPanel::Outputs),
             }
-            music_view::toggle_audio_panel(AudioPanel::Outputs);
             return true;
         }
         if music_view::volume_button_rect(ox, oy, w, scale).contains(point) {

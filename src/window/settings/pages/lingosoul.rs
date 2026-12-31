@@ -1,10 +1,8 @@
 // Modified by MOSS-dev-code, 2026-12;
-use std::path::PathBuf;
-
 use winisland_core::assistant::ModelState;
 use winisland_core::config::AppConfigField;
 use winisland_core::i18n::{tr, tr_args};
-use winisland_lingosoul::ApiFormat;
+use winisland_lingosoul::{ApiFormat, AssistantMode};
 
 use crate::core::assistant::{assistant_status, history_path};
 use crate::core::lingosoul_config::{LingoSoulConfig, paths};
@@ -34,13 +32,15 @@ pub(crate) enum Permission {
 #[derive(Clone, Copy)]
 pub(crate) enum LingoSoulAction {
     Text(LingoSoulField),
+    DefaultMode,
     Format,
     OpenChat,
     OpenHistory,
     Clear,
     Agent,
     Permission(Permission),
-    Workspace,
+    RemoveWorkspace(usize),
+    AddWorkspace,
     AddReadDirectory,
     ReadDirectory(usize),
     EditPrompt,
@@ -55,8 +55,8 @@ pub(crate) enum LingoSoulAction {
     AllowWebTools,
     AllowComputerUse,
     AllowComputerScreenshots,
-    AllowComputerSystemInput,
     AllowComputerAnimations,
+    KeepRunningTasks,
     ClearComputerUsePermissions,
     MemoryEnabled,
     MemoryScanComputer,
@@ -114,6 +114,16 @@ fn select_format(app: &mut SettingsApp, value: &str) {
     config.settings.llm.format = match value {
         "openai" => ApiFormat::Openai,
         "anthropic" => ApiFormat::Anthropic,
+        _ => return,
+    };
+    save_config(app, &config);
+}
+
+fn select_default_mode(app: &mut SettingsApp, value: &str) {
+    let mut config = LingoSoulConfig::load();
+    config.settings.assistant.default_mode = match value {
+        "chat" => AssistantMode::Chat,
+        "work" => AssistantMode::Work,
         _ => return,
     };
     save_config(app, &config);
@@ -201,6 +211,22 @@ impl SettingsApp {
 
         page.section(tr("lingosoul_assistant_title"));
         page.group_start();
+        page.row_source(
+            tr("lingosoul_default_mode"),
+            vec![
+                (
+                    tr("lingosoul_mode_chat"),
+                    config.settings.assistant.default_mode == AssistantMode::Chat,
+                ),
+                (
+                    tr("lingosoul_mode_work"),
+                    config.settings.assistant.default_mode == AssistantMode::Work,
+                ),
+            ],
+            true,
+            LingoSoulAction::DefaultMode,
+        );
+        note(&mut page, tr("lingosoul_default_mode_note"), note_width);
         field(
             &mut page,
             &config,
@@ -224,6 +250,17 @@ impl SettingsApp {
         note(&mut page, tr("lingosoul_wake_sensitivity_note"), note_width);
         page.setting(&self.config, AppConfigField::LingosoulHoldToTalk, true);
         note(&mut page, tr("lingosoul_hold_to_talk_note"), note_width);
+        page.row_switch(
+            tr("lingosoul_keep_running_tasks"),
+            config.settings.assistant.preserve_running_tasks,
+            true,
+            LingoSoulAction::KeepRunningTasks,
+        );
+        note(
+            &mut page,
+            tr("lingosoul_keep_running_tasks_note"),
+            note_width,
+        );
         page.group_end();
 
         page.section(tr("lingosoul_voiceprint_title"));
@@ -426,17 +463,6 @@ impl SettingsApp {
             note_width,
         );
         page.row_switch(
-            tr("lingosoul_allow_computer_system_input"),
-            config.settings.assistant.allow_computer_system_input,
-            true,
-            LingoSoulAction::AllowComputerSystemInput,
-        );
-        note(
-            &mut page,
-            tr("lingosoul_allow_computer_system_input_note"),
-            note_width,
-        );
-        page.row_switch(
             tr("lingosoul_allow_computer_animations"),
             config.settings.assistant.allow_computer_animations,
             true,
@@ -477,15 +503,20 @@ impl SettingsApp {
             LingoSoulAction::Agent,
         );
         if agent.enabled {
-            let workspace = (!agent.workspace.as_os_str().is_empty())
-                .then(|| agent.workspace.display().to_string());
-            page.row_folder(
-                tr("lingosoul_workspace"),
+            for (index, workspace) in agent.workspaces.iter().enumerate() {
+                let label = tr_args("lingosoul_workspace_indexed", &[&(index + 1).to_string()]);
+                page.row_button(
+                    format!("{label}  {}", workspace.display()),
+                    tr("folder_clear"),
+                    true,
+                    LingoSoulAction::RemoveWorkspace(index),
+                );
+            }
+            page.row_button(
+                tr("lingosoul_add_workspace"),
                 tr("folder_select"),
-                workspace.as_ref().map(|_| tr("folder_clear")),
-                workspace,
                 true,
-                LingoSoulAction::Workspace,
+                LingoSoulAction::AddWorkspace,
             );
             for (label, allowed, permission) in [
                 (
@@ -646,6 +677,20 @@ impl SettingsApp {
                 let rect = input.text_field_rect(&page, *index, self.scroll_y);
                 self.begin_text_input(rect, field.value(&LingoSoulConfig::load()), commit_text);
             }
+            (LingoSoulAction::DefaultMode, ClickResult::SourceButton(index)) => {
+                let config = LingoSoulConfig::load();
+                let rect = input.popup_button_rect(&page, *index, self.scroll_y);
+                let (width, height) = self.logical_window_size();
+                self.show_popup(PopupState::new(
+                    select_default_mode,
+                    rect,
+                    vec![tr("lingosoul_mode_chat"), tr("lingosoul_mode_work")],
+                    vec!["chat".into(), "work".into()],
+                    usize::from(config.settings.assistant.default_mode == AssistantMode::Work),
+                    width,
+                    height,
+                ));
+            }
             (LingoSoulAction::Format, ClickResult::SourceButton(index)) => {
                 let config = LingoSoulConfig::load();
                 let rect = input.popup_button_rect(&page, *index, self.scroll_y);
@@ -679,7 +724,7 @@ impl SettingsApp {
                 save_config(self, &config);
             }
             (
-                LingoSoulAction::Workspace
+                LingoSoulAction::AddWorkspace
                 | LingoSoulAction::ReadDirectory(_)
                 | LingoSoulAction::AddReadDirectory,
                 ClickResult::FolderSelect(_) | ClickResult::RowButton(_),
@@ -689,7 +734,11 @@ impl SettingsApp {
                 };
                 let mut config = LingoSoulConfig::load();
                 match action {
-                    LingoSoulAction::Workspace => config.settings.local_agent.workspace = directory,
+                    LingoSoulAction::AddWorkspace => {
+                        if !config.settings.local_agent.workspaces.contains(&directory) {
+                            config.settings.local_agent.workspaces.push(directory);
+                        }
+                    }
                     LingoSoulAction::ReadDirectory(index) => {
                         if let Some(current) =
                             config.settings.local_agent.read_directories.get_mut(index)
@@ -711,15 +760,9 @@ impl SettingsApp {
                 }
                 save_config(self, &config);
             }
-            (
-                LingoSoulAction::Workspace | LingoSoulAction::ReadDirectory(_),
-                ClickResult::FolderClear(_),
-            ) => {
+            (LingoSoulAction::ReadDirectory(_), ClickResult::FolderClear(_)) => {
                 let mut config = LingoSoulConfig::load();
                 match action {
-                    LingoSoulAction::Workspace => {
-                        config.settings.local_agent.workspace = PathBuf::new()
-                    }
                     LingoSoulAction::ReadDirectory(index)
                         if index < config.settings.local_agent.read_directories.len() =>
                     {
@@ -728,6 +771,13 @@ impl SettingsApp {
                     _ => return,
                 }
                 save_config(self, &config);
+            }
+            (LingoSoulAction::RemoveWorkspace(index), ClickResult::RowButton(_)) => {
+                let mut config = LingoSoulConfig::load();
+                if index < config.settings.local_agent.workspaces.len() {
+                    config.settings.local_agent.workspaces.remove(index);
+                    save_config(self, &config);
+                }
             }
             (LingoSoulAction::EditPrompt, ClickResult::RowButton(_)) => {
                 let result = winisland_lingosoul::initialize_prompts(&paths()).and_then(|()| {
@@ -825,16 +875,16 @@ impl SettingsApp {
                     !config.settings.assistant.allow_computer_screenshots;
                 save_config(self, &config);
             }
-            (LingoSoulAction::AllowComputerSystemInput, ClickResult::Switch(_)) => {
-                let mut config = LingoSoulConfig::load();
-                config.settings.assistant.allow_computer_system_input =
-                    !config.settings.assistant.allow_computer_system_input;
-                save_config(self, &config);
-            }
             (LingoSoulAction::AllowComputerAnimations, ClickResult::Switch(_)) => {
                 let mut config = LingoSoulConfig::load();
                 config.settings.assistant.allow_computer_animations =
                     !config.settings.assistant.allow_computer_animations;
+                save_config(self, &config);
+            }
+            (LingoSoulAction::KeepRunningTasks, ClickResult::Switch(_)) => {
+                let mut config = LingoSoulConfig::load();
+                config.settings.assistant.preserve_running_tasks =
+                    !config.settings.assistant.preserve_running_tasks;
                 save_config(self, &config);
             }
             (LingoSoulAction::ClearComputerUsePermissions, ClickResult::RowButton(_)) => {

@@ -22,6 +22,8 @@ use crate::ui::expanded::music_view::{
     SpectrumFill, default_spectrum_fill, get_media_spectrum_fill,
 };
 use crate::ui::expanded::pager::{self, ExpandedPage, PagerParams};
+use crate::ui::fit_text;
+use winisland_core::assistant::AssistantProgress;
 use winisland_core::config::{
     CompactWidgetSlot, LyricTransitionAnimation, PluginWidgetSlot, WidgetSlot,
 };
@@ -100,6 +102,7 @@ pub struct StyleParams<'a> {
     pub liquid_siri: bool,
     pub lingosoul: LingoSoulStyle,
     pub lingosoul_reply: &'a str,
+    pub lingosoul_progress: Option<&'a AssistantProgress>,
     pub lingosoul_chat: Option<&'a crate::ui::lingosoul_chat::ChatPanel>,
     pub use_blur: bool,
     pub font_size: f32,
@@ -126,6 +129,8 @@ pub struct LingoSoulStyle {
     pub phase: f32,
     pub dots: f32,
     pub dots_alpha: f32,
+    pub dots_exit: Option<LingoSoulDotsExit>,
+    pub search: f32,
     pub cover: f32,
     pub unit: f32,
     pub darken: f32,
@@ -137,6 +142,16 @@ pub struct LingoSoulStyle {
     pub wave_intro: f32,
     pub wave_time: f32,
     pub(crate) reply_typing: Option<crate::ui::typewriter::Typewriter>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LingoSoulDotsExit {
+    /// The search capsule's ring geometry stays in the search layout while it exits.
+    pub search: bool,
+    /// Zero while orbiting; one once every dot has joined the stationary left dot.
+    pub converge: f32,
+    /// Zero at full size; one when the dots have shrunk away.
+    pub shrink: f32,
 }
 
 impl LingoSoulStyle {
@@ -692,8 +707,49 @@ fn draw_island_content(
         host.runtime().extensions.finish_frame();
     }
     painter.restore_to(base);
-    if lingosoul.dots_alpha > 0.0 {
-        draw_lingosoul_dots(painter, rect, &lingosoul, 1.0 - layout.hide_progress);
+    let progress = params.style.lingosoul_progress;
+    let search_layout = progress.and_then(|progress| LingoSoulSearchLayout::new(rect, progress));
+    if let Some(exit) = lingosoul.dots_exit {
+        let dots = if exit.search {
+            search_layout.as_ref().map(|search| search.dots)
+        } else {
+            Some(LingoSoulDotsLayout::thinking(rect, &lingosoul))
+        };
+        if let Some(dots) = dots {
+            draw_lingosoul_dots_exit(
+                painter,
+                dots.center,
+                dots.span,
+                &lingosoul,
+                exit,
+                1.0 - layout.hide_progress,
+            );
+        }
+    } else {
+        let search_alpha = if progress.is_some() {
+            lingosoul.search
+        } else {
+            0.0
+        };
+        let dots_alpha = lingosoul.dots_alpha.max(search_alpha);
+        if dots_alpha > 0.0 {
+            let mut dots = LingoSoulDotsLayout::thinking(rect, &lingosoul);
+            if let Some(search) = &search_layout {
+                dots = dots.mix(search.dots, 1.0 - lingosoul.dots_alpha);
+            }
+            draw_lingosoul_dots(
+                painter,
+                dots.center,
+                dots.span,
+                &lingosoul,
+                dots_alpha * (1.0 - layout.hide_progress),
+            );
+        }
+    }
+    if lingosoul.search > 0.001
+        && let Some(search) = &search_layout
+    {
+        draw_lingosoul_search(painter, search, &lingosoul, 1.0 - layout.hide_progress);
     }
     if lingosoul.reply > 0.0 && !params.style.lingosoul_reply.is_empty() {
         draw_lingosoul_reply(
@@ -760,47 +816,280 @@ fn apply_lingosoul_drop(material: &mut LiquidMaterial, lingosoul: &LingoSoulStyl
     ];
 }
 
-fn draw_lingosoul_dots(painter: Painter<'_>, rect: Rect, lingosoul: &LingoSoulStyle, opacity: f32) {
-    const COUNT: usize = 7;
-    let h = if lingosoul.unit > 0.0 {
-        lingosoul.unit.min(rect.height())
-    } else {
-        rect.height()
-    };
-    let center = Point::new(rect.left + h * 0.5, rect.top + rect.height() * 0.5);
-    let ring = h * 0.24;
-    let alpha = lingosoul.dots_alpha * opacity.clamp(0.0, 1.0);
-    let spin = 0.38 * (lingosoul.dots * 1.7).sin();
-    for i in 0..COUNT {
-        let angle =
-            i as f32 / COUNT as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2 + spin;
-        let wave = (lingosoul.dots * 7.0 - i as f32 * std::f32::consts::TAU / COUNT as f32).cos();
-        let pulse = wave.max(0.0).powi(3);
-        let reach = ring * (1.0 + 0.12 * pulse);
+const LINGOSOUL_DOTS_COUNT: usize = 7;
+const LINGOSOUL_DOTS_ORBIT: f32 = 0.24;
+const LINGOSOUL_DOTS_RADIUS: f32 = 0.05;
+const LINGOSOUL_DOTS_PULSE_RADIUS: f32 = 0.02;
+const LINGOSOUL_DOTS_PULSE_REACH: f32 = 0.12;
+/// Radius of the farthest lit edge of a fully pulsed dot, relative to the orbital span.
+const LINGOSOUL_DOTS_EXTENT: f32 = LINGOSOUL_DOTS_ORBIT * (1.0 + LINGOSOUL_DOTS_PULSE_REACH)
+    + LINGOSOUL_DOTS_RADIUS
+    + LINGOSOUL_DOTS_PULSE_RADIUS;
+/// Clear space between the search ring's outer edge and its text column, in capsule heights.
+const LINGOSOUL_SEARCH_DOTS_GAP: f32 = 0.14;
+
+#[derive(Clone, Copy)]
+struct LingoSoulDotsLayout {
+    center: Point,
+    span: f32,
+}
+
+impl LingoSoulDotsLayout {
+    fn thinking(rect: Rect, lingosoul: &LingoSoulStyle) -> Self {
+        let span = if lingosoul.unit > 0.0 {
+            lingosoul.unit.min(rect.height())
+        } else {
+            rect.height()
+        };
+        Self {
+            center: Point::new(rect.left + span * 0.5, rect.center_y()),
+            span,
+        }
+    }
+
+    fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        Self {
+            center: Point::new(
+                lerp(self.center.x, other.center.x, t),
+                lerp(self.center.y, other.center.y, t),
+            ),
+            span: lerp(self.span, other.span, t),
+        }
+    }
+}
+
+struct LingoSoulSearchLayout {
+    title: String,
+    detail: String,
+    text_left: f32,
+    title_y: f32,
+    detail_y: f32,
+    title_size: f32,
+    detail_size: f32,
+    dots: LingoSoulDotsLayout,
+}
+
+impl LingoSoulSearchLayout {
+    fn new(rect: Rect, progress: &AssistantProgress) -> Option<Self> {
+        let h = rect.height();
+        if h <= 1.0 || rect.width() <= 1.0 {
+            return None;
+        }
+        let text_left = rect.left + h * 1.08;
+        let max_width = (rect.right - h * 0.19 - text_left).max(1.0);
+        let title_size = h * 0.255;
+        let detail_size = h * 0.153;
+        let title = fit_text(&progress.title, max_width, title_size, FontWeight::MEDIUM);
+        let detail = fit_text(
+            &progress.detail,
+            max_width,
+            detail_size,
+            FontWeight::REGULAR,
+        );
+        let title_y = rect.top + h * 0.46;
+        let detail_y = rect.top + h * 0.755;
+        let font = FontManager::global();
+        let title_top = title_y + font.measure_str(&title, title_size, FontWeight::MEDIUM).top;
+        let detail_bottom = detail_y
+            + font
+                .measure_str(&detail, detail_size, FontWeight::REGULAR)
+                .bottom;
+        // Fit the orbital indicator's full lit extent between the title's top ink
+        // and the detail line's bottom ink.
+        let radius = (detail_bottom - title_top).max(1.0) * 0.5;
+        let dots = LingoSoulDotsLayout {
+            center: Point::new(
+                text_left - h * LINGOSOUL_SEARCH_DOTS_GAP - radius,
+                (title_top + detail_bottom) * 0.5,
+            ),
+            span: radius / LINGOSOUL_DOTS_EXTENT,
+        };
+        Some(Self {
+            title,
+            detail,
+            text_left,
+            title_y,
+            detail_y,
+            title_size,
+            detail_size,
+            dots,
+        })
+    }
+}
+
+/// Orbital indicator shared by thinking and web-search capsules.
+fn draw_lingosoul_dots(
+    painter: Painter<'_>,
+    center: Point,
+    span: f32,
+    lingosoul: &LingoSoulStyle,
+    opacity: f32,
+) {
+    let ring = span * LINGOSOUL_DOTS_ORBIT;
+    let alpha = opacity.clamp(0.0, 1.0);
+    // The thinking ring turns at half its previous cadence.
+    let dots = lingosoul.dots * 0.5;
+    let spin = 0.38 * (dots * 1.7).sin();
+    for i in 0..LINGOSOUL_DOTS_COUNT {
+        let angle = i as f32 / LINGOSOUL_DOTS_COUNT as f32 * std::f32::consts::TAU
+            - std::f32::consts::FRAC_PI_2
+            + spin;
+        let pulse = lingosoul_dot_pulse(dots, i, 1.0);
+        let reach = ring * (1.0 + LINGOSOUL_DOTS_PULSE_REACH * pulse);
         let dot = Point::new(
             center.x + angle.cos() * reach,
             center.y + angle.sin() * reach,
         );
-        let radius = h * (0.05 + 0.02 * pulse);
+        let radius = span * (LINGOSOUL_DOTS_RADIUS + LINGOSOUL_DOTS_PULSE_RADIUS * pulse);
         let strength = alpha * (0.4 + 0.6 * pulse);
-        let halo = radius * 1.6;
-        painter.fill_path_blurred(
-            &Path::rounded_rect(
-                Rect::from_xywh(dot.x - halo, dot.y - halo, halo * 2.0, halo * 2.0),
-                halo,
-            ),
-            Rgba::WHITE.with_alpha((255.0 * strength * 0.55) as u8),
-            BlurSpec {
-                sigma: (radius * 1.1, radius * 1.1),
-                tile: None,
-            },
-        );
-        painter.fill_circle(
-            dot,
-            radius,
-            Rgba::WHITE.with_alpha((255.0 * strength) as u8),
-        );
+        draw_lingosoul_dot(painter, dot, radius, strength);
     }
+}
+
+/// Shuts the orbital indicator down for an answer: the dot nearest the left
+/// midpoint locks there first, the other six complete their orbit into it at a
+/// shared angular speed, and the resulting cluster then shrinks in place.
+fn draw_lingosoul_dots_exit(
+    painter: Painter<'_>,
+    center: Point,
+    span: f32,
+    lingosoul: &LingoSoulStyle,
+    exit: LingoSoulDotsExit,
+    opacity: f32,
+) {
+    let shrink = exit.shrink.clamp(0.0, 1.0);
+    let size = 1.0 - smoothstep(shrink);
+    if size <= 0.001 {
+        return;
+    }
+    let alpha = opacity.clamp(0.0, 1.0);
+    let converge = exit.converge.clamp(0.0, 1.0);
+    let dots = lingosoul.dots * 0.5;
+    let spin = 0.38 * (dots * 1.7).sin();
+    let start = |i: usize| {
+        i as f32 / LINGOSOUL_DOTS_COUNT as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2
+            + spin
+    };
+    let anchor = (0..LINGOSOUL_DOTS_COUNT)
+        .min_by(|&left, &right| {
+            angular_distance(start(left), std::f32::consts::PI)
+                .total_cmp(&angular_distance(start(right), std::f32::consts::PI))
+        })
+        .unwrap_or(0);
+    let anchor_start = start(anchor);
+    let anchor_angle = anchor_start
+        + shortest_angle(anchor_start, std::f32::consts::PI)
+            * smoothstep((converge / 0.18).min(1.0));
+    let max_travel = (0..LINGOSOUL_DOTS_COUNT)
+        .filter(|&i| i != anchor)
+        .map(|i| (std::f32::consts::PI - start(i)).rem_euclid(std::f32::consts::TAU))
+        .fold(0.0, f32::max);
+    let travel = max_travel * converge;
+    let pulse_fade = 1.0 - smoothstep(converge);
+    let ring = span * LINGOSOUL_DOTS_ORBIT;
+    for i in 0..LINGOSOUL_DOTS_COUNT {
+        let angle = if i == anchor {
+            anchor_angle
+        } else {
+            let delta = (std::f32::consts::PI - start(i)).rem_euclid(std::f32::consts::TAU);
+            start(i) + delta.min(travel)
+        };
+        let pulse = lingosoul_dot_pulse(dots, i, pulse_fade);
+        let reach = ring * (1.0 + LINGOSOUL_DOTS_PULSE_REACH * pulse);
+        let dot = Point::new(
+            center.x + angle.cos() * reach,
+            center.y + angle.sin() * reach,
+        );
+        let radius = span * (LINGOSOUL_DOTS_RADIUS + LINGOSOUL_DOTS_PULSE_RADIUS * pulse) * size;
+        let strength = alpha * (0.4 + 0.6 * pulse);
+        draw_lingosoul_dot(painter, dot, radius, strength);
+    }
+}
+
+fn lingosoul_dot_pulse(dots: f32, index: usize, fade: f32) -> f32 {
+    let wave =
+        (dots * 7.0 - index as f32 * std::f32::consts::TAU / LINGOSOUL_DOTS_COUNT as f32).cos();
+    wave.max(0.0).powi(3) * fade
+}
+
+fn draw_lingosoul_dot(painter: Painter<'_>, dot: Point, radius: f32, strength: f32) {
+    if radius <= 0.001 || strength <= 0.001 {
+        return;
+    }
+    let halo = radius * 1.6;
+    painter.fill_path_blurred(
+        &Path::rounded_rect(
+            Rect::from_xywh(dot.x - halo, dot.y - halo, halo * 2.0, halo * 2.0),
+            halo,
+        ),
+        Rgba::WHITE.with_alpha((255.0 * strength * 0.55) as u8),
+        BlurSpec {
+            sigma: (radius * 1.1, radius * 1.1),
+            tile: None,
+        },
+    );
+    painter.fill_circle(
+        dot,
+        radius,
+        Rgba::WHITE.with_alpha((255.0 * strength) as u8),
+    );
+}
+
+fn angular_distance(from: f32, to: f32) -> f32 {
+    shortest_angle(from, to).abs()
+}
+
+fn shortest_angle(from: f32, to: f32) -> f32 {
+    let delta = (to - from).rem_euclid(std::f32::consts::TAU);
+    if delta > std::f32::consts::PI {
+        delta - std::f32::consts::TAU
+    } else {
+        delta
+    }
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The wide web-search capsule from the reference recording: the thinking orbital
+/// indicator at the left and two lines of live Chinese progress at the right.
+fn draw_lingosoul_search(
+    painter: Painter<'_>,
+    layout: &LingoSoulSearchLayout,
+    lingosoul: &LingoSoulStyle,
+    opacity: f32,
+) {
+    let alpha = (lingosoul.search * opacity).clamp(0.0, 1.0);
+    if alpha <= 0.001 {
+        return;
+    }
+    let fade = |color: Rgba| color.with_alpha_f(f32::from(color.a()) / 255.0 * alpha);
+    let font = FontManager::global();
+    let title_color = fade(Rgba::from_rgba(230, 231, 239, 238));
+    let detail_color = fade(Rgba::from_rgba(178, 188, 211, 224));
+    font.draw_text_cached(winisland_render::text::DrawTextCachedParams {
+        painter,
+        text: &layout.title,
+        x: layout.text_left,
+        y: layout.title_y,
+        size: layout.title_size,
+        weight: FontWeight::MEDIUM,
+        color: title_color,
+        blur: None,
+    });
+    font.draw_text_cached(winisland_render::text::DrawTextCachedParams {
+        painter,
+        text: &layout.detail,
+        x: layout.text_left,
+        y: layout.detail_y,
+        size: layout.detail_size,
+        weight: FontWeight::REGULAR,
+        color: detail_color,
+        blur: None,
+    });
 }
 
 fn warm_liquid_glass(

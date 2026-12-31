@@ -586,6 +586,7 @@ impl App {
                                             liquid_siri: self.config.liquid_glass_siri,
                                             lingosoul: self.lingosoul.style(),
                                             lingosoul_reply: self.lingosoul.reply_text(),
+                                            lingosoul_progress: self.lingosoul.progress(),
                                             lingosoul_chat: Some(self.lingosoul.chat()),
                                             use_blur: self.config.motion_blur,
                                             font_size: self.config.font_size,

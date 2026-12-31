@@ -22,6 +22,9 @@ pub trait DisplayProvider {
     fn exclusive_fullscreen_active(&self) -> bool;
     /// Reports whether the system cursor is hidden; false on lookup failure.
     fn cursor_hidden(&self) -> bool;
+    /// Reads the foreground window's process executable file name; `None` when it is
+    /// unavailable or owned by WinIsland itself.
+    fn foreground_process(&self) -> Option<String>;
     /// Starts WMI brightness tracking on a worker, or returns an unavailable error.
     fn start_brightness_feed(&self) -> Result<Box<dyn BrightnessFeed>, PlatformError>;
     /// Returns the selected GPU profile; falls back to the default on probe failure.

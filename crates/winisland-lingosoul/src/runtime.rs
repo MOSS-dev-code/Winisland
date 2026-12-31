@@ -1,17 +1,19 @@
 // Modified by MOSS-dev-code, 2026-12;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Mutex, mpsc, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::sync::{mpsc, watch};
+use tokio::task::{Id, JoinError, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use winisland_core::assistant::{
-    AssistantInput, AssistantSnapshot, AssistantState, ChatAttachment, MAX_CHAT_ATTACHMENTS,
-    ModelState, VoiceprintStatus,
+    AssistantInput, AssistantMode, AssistantSnapshot, AssistantState, ChatAttachment,
+    MAX_CHAT_ATTACHMENTS, ModelState, VoiceprintStatus,
 };
 use winisland_core::i18n::{tr, tr_args};
 
-use crate::conversation::{Conversation, Rounds, Via, card_text, extract_round};
+use crate::conversation::{CANCELLED_ERROR, Conversation, Rounds, Via, card_text, extract_round};
 use crate::history::{History, Role};
 use crate::memory::Memory;
 use crate::voiceprint::VoiceProfile;
@@ -37,10 +39,9 @@ impl Assistant {
         let cancelled = stop.clone();
         let worker = tokio::spawn(async move {
             let (settings, client) = updates.borrow().clone();
-            match Session::new(settings, paths, client, Arc::clone(&host)) {
-                Ok(session) => session.run(receiver, updates, cancelled).await,
-                Err(error) => host.emit(Event::Error(error)),
-            }
+            Session::new(settings, paths, client, Arc::clone(&host))
+                .run(receiver, updates, cancelled)
+                .await;
             host.emit(Event::Stopped);
         });
         Self {
@@ -83,6 +84,15 @@ struct Answer {
     text: Result<String, String>,
 }
 
+/// The cancellation token and progress switch of one answer. The conversation itself lives in
+/// the spawned task, so every answer runs independently of every other answer.
+struct TaskControl {
+    cancel: CancellationToken,
+    announce: Arc<AtomicBool>,
+    /// Tokio's task id, the only id a JoinError carries back to the session.
+    runner: Id,
+}
+
 struct Session {
     settings: Settings,
     paths: Paths,
@@ -90,13 +100,15 @@ struct Session {
     host: SharedHost,
     history: History,
     memory: Arc<Memory>,
-    conversation: Arc<Mutex<Conversation>>,
     voice: Option<voice::Voice>,
     voice_sender: mpsc::UnboundedSender<voice::Message>,
     voice_events: mpsc::UnboundedReceiver<voice::Message>,
     answers: JoinSet<Answer>,
-    active: Option<(u64, CancellationToken)>,
+    tasks: HashMap<u64, TaskControl>,
+    active: Option<u64>,
     sequence: u64,
+    mode: AssistantMode,
+    mode_overridden: bool,
     panel_open: bool,
     voice_via: Via,
     follow_up: Option<String>,
@@ -110,23 +122,11 @@ struct Session {
 }
 
 impl Session {
-    fn new(
-        settings: Settings,
-        paths: Paths,
-        client: reqwest::Client,
-        host: SharedHost,
-    ) -> Result<Self, String> {
+    fn new(settings: Settings, paths: Paths, client: reqwest::Client, host: SharedHost) -> Self {
         let history = History::load(paths.history());
         host.emit(Event::History(history.snapshot()));
         let memory = Arc::new(Memory::load(paths.memory()));
-        let conversation = Conversation::new(
-            settings.clone(),
-            paths.clone(),
-            Arc::clone(&host),
-            client.clone(),
-            &history,
-            Arc::clone(&memory),
-        )?;
+        let mode = settings.assistant.default_mode;
         let (voice_sender, voice_events) = mpsc::unbounded_channel();
         let voiceprint = match VoiceProfile::load(&paths.voiceprint()) {
             Ok(profile) => profile.map(Arc::new),
@@ -142,13 +142,15 @@ impl Session {
             host,
             history,
             memory,
-            conversation: Arc::new(Mutex::new(conversation)),
             voice: None,
             voice_sender,
             voice_events,
             answers: JoinSet::new(),
+            tasks: HashMap::new(),
             active: None,
             sequence: 0,
+            mode,
+            mode_overridden: false,
             panel_open: false,
             voice_via: Via::Voice,
             follow_up: None,
@@ -162,7 +164,8 @@ impl Session {
         };
         session.emit_voiceprint();
         session.refresh_models();
-        Ok(session)
+        session.idle();
+        session
     }
 
     async fn run(
@@ -182,17 +185,14 @@ impl Session {
                 changed = updates.changed() => {
                     if changed.is_err() { break; }
                     let (settings, client) = updates.borrow_and_update().clone();
-                    if let Err(error) = self.reconfigure(settings, client).await {
-                        self.error(error);
-                        break;
-                    }
+                    self.reconfigure(settings, client).await;
                 },
                 Some(event) = self.voice_events.recv() => self.voice_event(event),
                 Some(answer) = self.answers.join_next(), if !self.answers.is_empty() => {
                     match answer {
                         Ok(answer) => self.finish_answer(answer),
                         Err(error) if error.is_cancelled() => {},
-                        Err(error) => { self.active = None; self.error(error.to_string()); self.idle(); },
+                        Err(error) => self.answer_failed(error),
                     }
                 },
                 Some(result) = self.extractions.join_next(), if !self.extractions.is_empty() => {
@@ -210,7 +210,7 @@ impl Session {
             }
         }
         input.close();
-        self.cancel_answer();
+        self.cancel_tasks();
         self.reset_rounds().await;
         self.idle();
         if let Some(voice) = self.voice.take() {
@@ -220,12 +220,13 @@ impl Session {
         self.idle();
     }
 
-    async fn reconfigure(
-        &mut self,
-        settings: Settings,
-        client: reqwest::Client,
-    ) -> Result<(), String> {
-        self.cancel_answer();
+    async fn reconfigure(&mut self, settings: Settings, client: reqwest::Client) {
+        // Turning preservation off restores the old behaviour and stops every running task.
+        // Saving settings while preservation is on must leave foreground and background tasks
+        // running; they keep the settings and conversation they were started with.
+        if !settings.assistant.preserve_running_tasks {
+            self.cancel_tasks();
+        }
         self.reset_rounds().await;
         let new_voiceprint = match VoiceProfile::load(&self.paths.voiceprint()) {
             Ok(profile) => profile.map(Arc::new),
@@ -250,29 +251,20 @@ impl Session {
         } else if let Some(voice) = &self.voice {
             voice.stop_listening();
         }
+        if !self.mode_overridden {
+            self.mode = settings.assistant.default_mode;
+        }
         self.settings = settings;
         self.client = client;
         self.emit_voiceprint();
-        let memory = Arc::new(Memory::load(self.paths.memory()));
-        match Conversation::new(
-            self.settings.clone(),
-            self.paths.clone(),
-            Arc::clone(&self.host),
-            self.client.clone(),
-            &self.history,
-            Arc::clone(&memory),
-        ) {
-            Ok(conversation) => {
-                self.memory = memory;
-                self.conversation = Arc::new(Mutex::new(conversation));
-            }
-            Err(error) => return Err(error),
-        }
+        self.memory = Arc::new(Memory::load(self.paths.memory()));
         self.follow_up = None;
         self.reply_until = None;
-        self.idle();
+        // Only an idle foreground may be reset; a running answer keeps its snapshot.
+        if self.active.is_none() {
+            self.idle();
+        }
         self.refresh_models();
-        Ok(())
     }
 
     async fn input(&mut self, input: AssistantInput) {
@@ -283,8 +275,14 @@ impl Session {
                 self.ask(text, attachments, Via::Text)
             }
             AssistantInput::Ask { .. } => {}
+            AssistantInput::AskVoice { text, attachments }
+                if !text.trim().is_empty() || !attachments.is_empty() =>
+            {
+                self.ask(text, attachments, Via::PanelVoice)
+            }
+            AssistantInput::AskVoice { .. } => {}
             AssistantInput::Listen => {
-                self.cancel_answer();
+                self.interrupt_answer();
                 if self.voice_enrolling {
                     self.voice_enrolling = false;
                     self.voiceprint_progress = (0, 0);
@@ -318,7 +316,7 @@ impl Session {
                 }
             }
             AssistantInput::Cancel => {
-                self.cancel_answer();
+                self.cancel_tasks();
                 if let Some(voice) = &self.voice {
                     if self.voice_enrolling {
                         voice.cancel_enrollment();
@@ -347,17 +345,27 @@ impl Session {
                     self.idle();
                 }
             }
+            AssistantInput::SetMode(mode) => {
+                if self.mode != mode {
+                    self.interrupt_answer();
+                    if let Some(voice) = &self.voice {
+                        voice.stop_listening();
+                    }
+                    self.mode = mode;
+                    self.mode_overridden = true;
+                    self.follow_up = None;
+                    self.reply_until = None;
+                    self.idle();
+                }
+            }
             AssistantInput::Clear => {
-                self.cancel_answer();
+                self.cancel_tasks();
                 self.reset_rounds().await;
                 if let Some(voice) = &self.voice {
                     voice.stop_listening();
                 }
                 self.follow_up = None;
                 self.reply_until = None;
-                if let Err(error) = self.conversation.lock().await.reset() {
-                    self.error(error);
-                }
                 if let Err(error) = self.history.clear() {
                     self.error(error);
                 }
@@ -397,14 +405,33 @@ impl Session {
     }
 
     fn ask(&mut self, text: String, attachments: Vec<ChatAttachment>, via: Via) {
-        self.cancel_answer();
+        let attachments: Vec<ChatAttachment> =
+            attachments.into_iter().take(MAX_CHAT_ATTACHMENTS).collect();
+        // Every answer owns its Conversation and Tools so a preserved task keeps running
+        // while a new question starts, and neither task waits on the other's turns or lock.
+        // Build it before storing this question, because answer() adds the question itself.
+        let announce = Arc::new(AtomicBool::new(true));
+        let mut conversation = match Conversation::new(
+            self.settings.clone(),
+            self.paths.clone(),
+            Arc::clone(&self.host),
+            self.client.clone(),
+            &self.history,
+            Arc::clone(&self.memory),
+            Arc::clone(&announce),
+        ) {
+            Ok(conversation) => conversation,
+            Err(error) => {
+                self.error(error);
+                return;
+            }
+        };
+        self.interrupt_answer();
         if let Some(voice) = &self.voice {
             voice.stop_listening();
         }
         self.follow_up = None;
         self.reply_until = None;
-        let attachments: Vec<ChatAttachment> =
-            attachments.into_iter().take(MAX_CHAT_ATTACHMENTS).collect();
         let display = attachment_display_text(&text, &attachments);
         if self.auto_extract_enabled() {
             self.rounds.touch();
@@ -416,19 +443,18 @@ impl Session {
         self.sequence = self.sequence.wrapping_add(1);
         let id = self.sequence;
         let cancel = CancellationToken::new();
-        self.active = Some((id, cancel.clone()));
-        let conversation = Arc::clone(&self.conversation);
+        self.active = Some(id);
+        let mode = self.mode;
         self.snapshot(
             AssistantState::Thinking,
             "",
             voice::VoiceTone::default(),
             false,
         );
-        self.answers.spawn(async move {
+        let task_cancel = cancel.clone();
+        let handle = self.answers.spawn(async move {
             let text = conversation
-                .lock()
-                .await
-                .answer(&text, &attachments, via, &cancel)
+                .answer(&text, &attachments, via, mode, &task_cancel)
                 .await;
             Answer {
                 id,
@@ -437,11 +463,34 @@ impl Session {
                 text,
             }
         });
+        self.tasks.insert(
+            id,
+            TaskControl {
+                cancel,
+                announce,
+                runner: handle.id(),
+            },
+        );
     }
 
-    fn cancel_answer(&mut self) {
-        if let Some((_, cancel)) = self.active.take() {
-            cancel.cancel();
+    /// A new user interaction takes over the foreground. Preservation moves the running answer
+    /// into the background (its progress announcements stop); otherwise every task is cancelled.
+    fn interrupt_answer(&mut self) {
+        if !self.settings.assistant.preserve_running_tasks {
+            self.cancel_tasks();
+            return;
+        }
+        if let Some(id) = self.active.take()
+            && let Some(task) = self.tasks.get(&id)
+        {
+            task.announce.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_tasks(&mut self) {
+        self.active = None;
+        for (_, task) in self.tasks.drain() {
+            task.cancel.cancel();
         }
         self.answers.abort_all();
     }
@@ -515,18 +564,25 @@ impl Session {
             question,
             text,
         } = answer;
-        if self.active.as_ref().map(|(active, _)| *active) != Some(id) {
+        // A task without a control was stopped by Cancel, Clear or session exit; its late result
+        // is stale. Preserved tasks keep their control until they finish, even in the background.
+        if self.tasks.remove(&id).is_none() {
+            return;
+        }
+        if self.active != Some(id) {
+            self.finish_background_answer(via, text);
             return;
         }
         self.active = None;
         let (text, completed) = match text {
             Ok(text) => (text, true),
+            Err(error) if error == CANCELLED_ERROR => {
+                self.idle();
+                return;
+            }
             Err(error) => (tr_args("lingosoul_request_failed", &[&error]), false),
         };
-        if let Err(error) = self.history.push(Role::Assistant, text.clone(), via.name()) {
-            self.error(error);
-        }
-        self.host.emit(Event::History(self.history.snapshot()));
+        self.record_answer(via, &text);
         if completed && self.auto_extract_enabled() {
             self.rounds.complete(&question, &text);
         }
@@ -548,6 +604,50 @@ impl Session {
             }
         } else {
             self.idle();
+        }
+    }
+
+    /// A preserved task finished while another answer owns the foreground. Its text still joins
+    /// the shared history, but it must not touch the foreground snapshot or the memory rounds:
+    /// this exchange can complete after a newer round is pending or already extracting, where
+    /// `rounds.complete` would add it out of order and restart the round's idle timer.
+    fn finish_background_answer(&mut self, via: Via, text: Result<String, String>) {
+        let text = match text {
+            Ok(text) => text,
+            Err(error) if error == CANCELLED_ERROR => return,
+            Err(error) => tr_args("lingosoul_request_failed", &[&error]),
+        };
+        self.record_answer(via, &text);
+    }
+
+    fn record_answer(&mut self, via: Via, text: &str) {
+        if let Err(error) = self
+            .history
+            .push(Role::Assistant, text.to_owned(), via.name())
+        {
+            self.error(error);
+        }
+        self.host.emit(Event::History(self.history.snapshot()));
+    }
+
+    /// A task stopped without returning an Answer. Only the answer that owns the foreground may
+    /// report the failure and reset to idle; a background failure is logged and dropped.
+    fn answer_failed(&mut self, error: JoinError) {
+        let Some(id) = self
+            .tasks
+            .iter()
+            .find_map(|(id, task)| (task.runner == error.id()).then_some(*id))
+        else {
+            log::warn!("LingoSoul task stopped unexpectedly: {error}");
+            return;
+        };
+        self.tasks.remove(&id);
+        if self.active == Some(id) {
+            self.active = None;
+            self.error(error.to_string());
+            self.idle();
+        } else {
+            log::warn!("LingoSoul background task stopped unexpectedly: {error}");
         }
     }
 
@@ -588,7 +688,7 @@ impl Session {
                 self.error(tr_args("lingosoul_wake_warning", &[&warning]))
             }
             voice::Event::Wake => {
-                self.cancel_answer();
+                self.interrupt_answer();
                 self.follow_up = None;
                 self.reply_until = None;
                 self.voice_via = if self.panel_open {
@@ -617,7 +717,13 @@ impl Session {
                 false,
             ),
             voice::Event::Text(text) if !text.is_empty() => {
-                self.ask(text, Vec::new(), self.voice_via)
+                if self.voice_via == Via::PanelVoice {
+                    self.follow_up = None;
+                    self.reply_until = Some(Instant::now() + Duration::from_secs(5));
+                    self.host.emit(Event::VoiceTranscript(text));
+                } else {
+                    self.ask(text, Vec::new(), self.voice_via);
+                }
             }
             voice::Event::Text(_) | voice::Event::Silence => {
                 self.follow_up = None;
@@ -773,8 +879,10 @@ impl Session {
     }
 
     fn idle(&self) {
-        self.host
-            .emit(Event::Snapshot(AssistantSnapshot::default()));
+        self.host.emit(Event::Snapshot(AssistantSnapshot {
+            mode: self.mode,
+            ..Default::default()
+        }));
     }
     fn error(&self, error: String) {
         self.host.emit(Event::Error(error));
@@ -782,6 +890,7 @@ impl Session {
     fn snapshot(&self, state: AssistantState, text: &str, tone: voice::VoiceTone, listening: bool) {
         self.host.emit(Event::Snapshot(AssistantSnapshot {
             state,
+            mode: self.mode,
             text: Arc::from(text),
             level: tone.level,
             brightness: tone.brightness,
